@@ -1,7 +1,7 @@
 # Shelly Calendar Sync
 
-Control a Shelly Gen3 plug from a Google Calendar. It was made for a car's engine heater: put work shifts
-on the calendar, and the heater runs before each one for as long as the weather calls for.
+Control a Shelly Gen3 plug from a Google Calendar. It was made for a car's engine heater: put your
+departures on the calendar, and the heater runs before each one for as long as the weather calls for.
 
 ```
 Google Calendar ──(secret iCal URL)──┐
@@ -11,8 +11,8 @@ Open-Meteo ──(forecast)──────────────┘
 
 There are two modes:
 
-- **Engine heater:** create an event that starts when you start work, for example at 07:45. The Lambda works out
-  when to switch the plug on before that: earlier in colder weather, and not at all when it's mild.
+- **Engine heater:** create an event that starts when the car should be ready to leave. The Lambda works out when
+  to switch the plug on before that: earlier in colder weather, and not at all when it's mild.
   See [Engine heater mode](#engine-heater-mode).
 - **Plain calendar** (default): the plug is on for exactly as long as each event lasts. No forecast is used.
 
@@ -79,8 +79,11 @@ LEAVE_BEFORE_MIN=10
 | Variable                | Default             | Meaning                                 |
 |-------------------------|---------------------|-----------------------------------------|
 | `LATITUDE`, `LONGITUDE` | (none)              | Where the car is parked                 |
-| `LEAVE_BEFORE_MIN`      | `0`                 | How long before the event you drive off |
+| `LEAVE_BEFORE_MIN`      | `0`                 | How long before the event the car leaves |
 | `HEAT_TABLE`            | `2:30,-5:45,-10:60` | `max temperature:minutes` pairs         |
+
+If your events start when you need to be somewhere, such as work shifts, set `LEAVE_BEFORE_MIN` to the
+driving time. The heating is then done by the time you leave.
 
 The default table means:
 

@@ -12,10 +12,10 @@ Environment variables:
   LOOKAHEAD_HOURS  default 48
   ALL_DAY_EVENTS   "ignore" (default) or "include"
 
-Engine heater mode, on when LATITUDE and LONGITUDE are set: events start when work starts, not when
-the heater should. The plug is switched on ahead of them, depending on the forecast (Open-Meteo, no API key):
+Engine heater mode, on when LATITUDE and LONGITUDE are set: an event starts when the car should be
+ready to leave, and the plug is switched on ahead of it, depending on the forecast (Open-Meteo, no API key):
   LATITUDE, LONGITUDE  where the car is parked
-  LEAVE_BEFORE_MIN     how long before the event you drive off (default 0)
+  LEAVE_BEFORE_MIN     how long before the event the car leaves, if events mark arrival (default 0)
   HEAT_TABLE           "max temperature:minutes" pairs (default "2:30,-5:45,-10:60");
                        warmer than the highest temperature means no heating
 
@@ -107,12 +107,12 @@ def heating_time(temp):
     return dt.timedelta(0)
 
 
-def heating_interval(work_start, forecast):
-    """Heat up until departure, and stay on until work starts in case of a late departure."""
-    leave = work_start - LEAVE_BEFORE
+def heating_interval(event_start, forecast):
+    """Heat up until departure, and stay on until the event starts in case of a late departure."""
+    leave = event_start - LEAVE_BEFORE
     hour = round(leave.timestamp() / 3600) * 3600
     heat = heating_time(forecast.get(hour))
-    return (leave - heat, work_start) if heat else (work_start, work_start)
+    return (leave - heat, event_start) if heat else (event_start, event_start)
 
 
 def get_intervals(cal, now):
