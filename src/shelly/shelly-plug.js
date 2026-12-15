@@ -10,18 +10,22 @@
 // - Only switches when the calendar's wanted state changes, so a manual toggle
 //   in the app or on the button stays until the next event starts or ends.
 //   After a reboot the first check always applies the calendar's state.
+// - Passes on reminders from the Lambda to ntfy, once each.
 
 let URL = "https://YOUR-FUNCTION-URL.lambda-url.eu-north-1.on.aws/?token=YOUR_TOKEN";
 let SWITCH_ID = 0;
 let FETCH_MIN = 5;
 let RETRY_SEC = 60;
 let KVS_KEY = "calsync";
+let KVS_NOTIFIED = "calsync-notified";
 let KVS_MAX = 250;      // KVS values are limited to ~253 bytes
 
 let intervals = null;   // [[start, end], ...] unix seconds
 let lastWant = null;
 let saved = "";         // last string written to KVS, to avoid needless flash writes
 let retryTimer = null;
+let notified = "";      // id of the last reminder sent
+let notifying = false;
 
 function nowUnix() {
   let sys = Shelly.getComponentStatus("sys");
@@ -70,18 +74,40 @@ function save() {
   });
 }
 
-function load() {
+// Restores what was saved before a reboot, then calls done whether or not there was anything.
+function load(done) {
   Shelly.call("KVS.Get", { key: KVS_KEY }, function (res, err) {
-    if (err !== 0 || !res || typeof res.value !== "string") return;
-    if (intervals !== null) return;   // a fresh fetch already arrived
-    try {
-      intervals = decode(res.value);
-      saved = res.value;
-      print("loaded", intervals.length, "intervals from KVS");
-      check();
-    } catch (e) {
-      print("KVS data unreadable");
+    if (err === 0 && res && typeof res.value === "string") {
+      try {
+        intervals = decode(res.value);
+        saved = res.value;
+        print("loaded", intervals.length, "intervals from KVS");
+        check();
+      } catch (e) {
+        print("KVS data unreadable");
+      }
     }
+    Shelly.call("KVS.Get", { key: KVS_NOTIFIED }, function (res, err) {
+      if (err === 0 && res && typeof res.value === "string") notified = res.value;
+      done();
+    });
+  });
+}
+
+// n: { id, url, body } from the Lambda. A failed attempt is repeated after the next fetch.
+function notify(n) {
+  if (!n || typeof n.id !== "string" || n.id === notified || notifying) return;
+  notifying = true;
+  let req = { url: n.url, body: n.body, content_type: "application/json", timeout: 15 };
+  Shelly.call("HTTP.POST", req, function (res, err, msg) {
+    notifying = false;
+    if (err !== 0 || !res || res.code !== 200) {
+      print("reminder failed:", err, msg, res ? res.code : "");
+      return;
+    }
+    notified = n.id;
+    Shelly.call("KVS.Set", { key: KVS_NOTIFIED, value: n.id });
+    print("reminder sent:", n.id);
   });
 }
 
@@ -95,23 +121,24 @@ function scheduleRetry() {
 
 function fetchCalendar() {
   Shelly.call("HTTP.GET", { url: URL, timeout: 15 }, function (res, err, msg) {
+    let data = null;
+    if (err === 0 && res) {
+      try {
+        data = JSON.parse(res.body);
+      } catch (e) {}
+    }
     if (err !== 0 || !res || res.code !== 200) {
       print("fetch failed:", err, msg, res ? res.code : "");
       scheduleRetry();
-      return;
-    }
-    let data = null;
-    try {
-      data = JSON.parse(res.body);
-    } catch (e) {}
-    if (!data || !isIntervalList(data.i)) {
+    } else if (!data || !isIntervalList(data.i)) {
       print("bad response");
       scheduleRetry();
-      return;
+    } else {
+      intervals = data.i;
+      save();
+      check();
     }
-    intervals = data.i;
-    save();
-    check();
+    if (data) notify(data.n);
   });
 }
 
@@ -131,5 +158,4 @@ function check() {
 
 Timer.set(FETCH_MIN * 60 * 1000, true, fetchCalendar);
 Timer.set(30 * 1000, true, check);
-load();
-fetchCalendar();
+load(fetchCalendar);

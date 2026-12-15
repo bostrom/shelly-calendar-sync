@@ -138,16 +138,15 @@ class HeaterMode(unittest.TestCase):
             self.assertEqual(lf.get_forecast(), {})
 
 
-class CheckTomorrow(unittest.TestCase):
-    def check(self, today, *events, **env):
+class Reminder(unittest.TestCase):
+    def check(self, today, *events, hour=20, **env):
+        """The kind of reminder sent on the evening of today, or None."""
         body = "".join(f"BEGIN:VEVENT\nUID:{i}\n{e}\nEND:VEVENT\n" for i, e in enumerate(events))
         cal = icalendar.Calendar.from_ical(f"BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\n{body}END:VCALENDAR\n")
-        with mock.patch.multiple(lf, **{"KEYWORD": "", **env}), \
-                mock.patch.object(lf, "fetch_calendar", return_value=cal), \
-                mock.patch.object(lf, "notify") as notify:
-            result = lf.check_tomorrow(dt.date(*today))["result"]
-        self.assertEqual(notify.called, result == "missing")
-        return result
+        now = dt.datetime(*today, hour, tzinfo=lf.TZ)
+        with mock.patch.multiple(lf, **{"KEYWORD": "", "NTFY_TOPIC": "topic", **env}):
+            got = lf.with_reminder({}, cal, now.astimezone(UTC)).get("n")
+        return got and got["id"].split("-")[0]
 
     def test_missing(self):
         self.assertEqual(self.check((2026, 12, 15)), "missing")
@@ -155,7 +154,7 @@ class CheckTomorrow(unittest.TestCase):
 
     def test_event(self):
         ev = "DTSTART:20261216T054500Z\nDTEND:20261216T140000Z\nSUMMARY:Work"
-        self.assertEqual(self.check((2026, 12, 15), ev), "ok")
+        self.assertEqual(self.check((2026, 12, 15), ev), None)
         self.assertEqual(self.check((2026, 12, 14), ev), "missing")
         self.assertEqual(self.check((2026, 12, 16), ev), "missing")
         self.assertEqual(self.check((2026, 12, 15), ev, KEYWORD="heater"), "missing")
@@ -164,44 +163,54 @@ class CheckTomorrow(unittest.TestCase):
     def test_local_midnight(self):
         late = "DTSTART:20261216T223000Z\nDTEND:20261216T230000Z"  # 00:30 on the 17th in Helsinki
         self.assertEqual(self.check((2026, 12, 15), late), "missing")
-        self.assertEqual(self.check((2026, 12, 16), late), "ok")
+        self.assertEqual(self.check((2026, 12, 16), late), None)
 
     def test_all_day_means_day_off(self):
         off = "DTSTART;VALUE=DATE:20261215\nDTEND;VALUE=DATE:20261217\nSUMMARY:Loma"  # 15th and 16th
         self.assertEqual(self.check((2026, 12, 13), off), "missing")
-        self.assertEqual(self.check((2026, 12, 14), off, KEYWORD="heater"), "ok")
-        self.assertEqual(self.check((2026, 12, 15), off), "ok")
+        self.assertEqual(self.check((2026, 12, 14), off, KEYWORD="heater"), None)
+        self.assertEqual(self.check((2026, 12, 15), off), None)
         self.assertEqual(self.check((2026, 12, 16), off), "missing")
 
     def test_days_off(self):
-        self.assertEqual(self.check((2026, 12, 18)), "day off")  # Saturday
-        self.assertEqual(self.check((2026, 12, 23)), "day off")  # Christmas Eve
-        self.assertEqual(self.check((2027, 1, 5)), "day off")    # Epiphany
+        self.assertEqual(self.check((2026, 12, 18)), None)  # Saturday
+        self.assertEqual(self.check((2026, 12, 23)), None)  # Christmas Eve
+        self.assertEqual(self.check((2027, 1, 5)), None)    # Epiphany
+
+    def test_time_of_day(self):
+        self.assertIsNone(self.check((2026, 12, 15), hour=18))
+        self.assertEqual(self.check((2026, 12, 15), hour=19), "missing")
+        self.assertIsNone(self.check((2026, 12, 15), NTFY_TOPIC=""))
 
     def test_messages(self):
         for language, expected in (("en", "Wednesday 16 December has no event"), ("sv", "Onsdag 16 december saknar")):
-            with mock.patch.object(lf, "NTFY_LANGUAGE", language), \
-                    mock.patch.object(lf.urllib.request, "urlopen") as urlopen:
-                for kind in ("missing", "unreadable", "test"):
-                    lf.notify(kind, dt.date(2026, 12, 16))
-            sent = json.loads(urlopen.call_args_list[0][0][0].data)
+            with mock.patch.multiple(lf, NTFY_LANGUAGE=language, NTFY_TOPIC="topic"):
+                got = {k: lf.make_reminder(k, k, dt.date(2026, 12, 16)) for k in lf.MESSAGES["en"]}
+            sent = json.loads(got["missing"]["body"])
             self.assertTrue(sent["message"].startswith(expected), sent)
+            self.assertTrue(got["missing"]["body"].isascii())
+
+    def test_test_message(self):
+        sent = int(dt.datetime(2026, 12, 15, 12, tzinfo=lf.TZ).timestamp())
+        self.assertEqual(self.check((2026, 12, 15), hour=12, NTFY_TEST=sent), "test")
+        self.assertIsNone(self.check((2026, 12, 15), hour=13, NTFY_TEST=sent))
 
     def test_unreadable_calendar(self):
-        with mock.patch.object(lf, "fetch_calendar", side_effect=OSError("down")), \
-                mock.patch.object(lf, "notify") as notify:
-            self.assertEqual(lf.check_tomorrow(dt.date(2026, 12, 15))["result"], "unreadable")
-        notify.assert_called_once()
+        now = dt.datetime(2026, 12, 15, 20, tzinfo=lf.TZ)
+        for failures, expected in ((4, None), (5, "unreadable-2026-12-15")):
+            with mock.patch.multiple(lf, NTFY_TOPIC="topic", _calendar_failures=failures):
+                got = lf.with_reminder({}, None, now).get("n")
+            self.assertEqual(got and got["id"], expected)
+
+    def test_errors_do_not_affect_heating(self):
+        with mock.patch.multiple(lf, NTFY_TOPIC="topic", get_reminder=mock.Mock(side_effect=ValueError("bug"))):
+            self.assertEqual(lf.with_reminder({"i": [[1, 2]]}, None, NOW), {"i": [[1, 2]]})
 
 
 class Handler(unittest.TestCase):
     def test_bad_token(self):
         self.assertEqual(lf.lambda_handler({"queryStringParameters": {"token": "nope"}}, None)["statusCode"], 403)
         self.assertEqual(lf.lambda_handler({}, None)["statusCode"], 403)
-
-    def test_url_cannot_trigger_check(self):
-        event = {"queryStringParameters": {"check": "tomorrow"}, "body": '{"check": "tomorrow"}'}
-        self.assertEqual(lf.lambda_handler(event, None)["statusCode"], 403)
 
     def test_ok(self):
         with mock.patch.object(lf, "fetch_calendar", return_value=icalendar.Calendar.from_ical(ICS)):

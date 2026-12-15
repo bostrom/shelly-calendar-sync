@@ -19,7 +19,11 @@ ready to leave, and the plug is switched on ahead of it, depending on the foreca
   HEAT_TABLE           "max temperature:minutes" pairs (default "2:30,-5:45,-10:60");
                        warmer than the highest temperature means no heating
 
-Missing event reminder, sent when the function is invoked with {"check": "tomorrow"} (see deploy.sh):
+Missing event reminder, on when NTFY_TOPIC is set. It is added to the response as
+"n": {"id": ..., "url": ..., "body": ...}, and the plug posts body to url once per id. The plug sends it because
+ntfy limits push notifications per IP address, and Lambda shares its addresses with other AWS users.
+  CHECK_TIME       remind from this time in the evening (default 19:00)
+  NTFY_TEST        unix time; sends a test message if it's less than 30 minutes ago
   NTFY_TOPIC       ntfy topic to notify; anyone who knows the name can read it, so make it long and random
   NTFY_URL         default https://ntfy.sh
   NTFY_LANGUAGE    "en" (default) or "sv"
@@ -58,6 +62,8 @@ FORECAST_MAX_AGE = 30 * 60  # seconds
 
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
 NTFY_URL = os.environ.get("NTFY_URL", "https://ntfy.sh")
+CHECK_TIME = dt.time(*map(int, os.environ.get("CHECK_TIME", "19:00").split(":")))
+NTFY_TEST = int(os.environ.get("NTFY_TEST") or 0)
 NTFY_LANGUAGE = os.environ.get("NTFY_LANGUAGE", "en")
 HOLIDAYS_COUNTRY = os.environ.get("HOLIDAYS_COUNTRY", "FI")
 
@@ -82,17 +88,11 @@ MONTHS_SV = ("januari", "februari", "mars", "april", "maj", "juni", "juli", "aug
 
 _forecast = {}  # unix hour -> deg C, reused while the Lambda stays warm
 _forecast_time = 0
+_calendar_failures = 0  # in a row, while the Lambda stays warm
 
 
 def lambda_handler(event, context):
-    # Only a direct invocation can set this; callers of the function URL don't control top-level keys.
-    check = (event or {}).get("check")
-    if check == "tomorrow":
-        return check_tomorrow(dt.datetime.now(TZ).date())
-    if check == "test":
-        notify("test")
-        return {"result": "sent"}
-
+    global _calendar_failures
     params = (event or {}).get("queryStringParameters") or {}
     if not TOKEN or not hmac.compare_digest(params.get("token", ""), TOKEN):
         return {"statusCode": 403, "body": "forbidden"}
@@ -100,17 +100,23 @@ def lambda_handler(event, context):
     now = dt.datetime.now(dt.timezone.utc)
     try:
         cal = fetch_calendar()
+        _calendar_failures = 0
     except Exception as e:  # network error, bad ICS, Google hiccup: plug keeps its last copy
         print(f"calendar fetch failed: {e!r}")
-        return {"statusCode": 502, "body": "calendar unavailable"}
+        _calendar_failures += 1
+        return {"statusCode": 502, "body": dump(with_reminder({"error": "calendar unavailable"}, None, now))}
 
     intervals = get_intervals(cal, now)[:MAX_INTERVALS]
     body = {"i": [[int(s.timestamp()), int(e.timestamp())] for s, e in intervals]}
     return {
         "statusCode": 200,
         "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
-        "body": json.dumps(body, separators=(",", ":")),
+        "body": dump(with_reminder(body, cal, now)),
     }
+
+
+def dump(body):
+    return json.dumps(body, separators=(",", ":"))
 
 
 def fetch_calendar():
@@ -118,20 +124,28 @@ def fetch_calendar():
         return icalendar.Calendar.from_ical(r.read())
 
 
-def check_tomorrow(today):
-    day = today + dt.timedelta(days=1)
-    if not is_workday(day):
-        result = "day off"
-    else:
-        try:
-            result = "ok" if is_planned(fetch_calendar(), day) else "missing"
-        except Exception as e:
-            print(f"calendar check failed: {e!r}")
-            result = "unreadable"
-    if result in ("missing", "unreadable"):
-        notify(result, day)
-    print(f"check {day}: {result}")
-    return {"day": str(day), "result": result}
+def with_reminder(body, cal, now):
+    """Add a reminder if one is due. Whatever goes wrong here must not affect the heating."""
+    try:
+        reminder = get_reminder(cal, now.astimezone(TZ)) if NTFY_TOPIC else None
+    except Exception as e:
+        print(f"reminder failed: {e!r}")
+        reminder = None
+    return {**body, "n": reminder} if reminder else body
+
+
+def get_reminder(cal, now):
+    """cal is None if it couldn't be fetched."""
+    if 0 <= now.timestamp() - NTFY_TEST < 30 * 60:
+        return make_reminder("test", f"test-{NTFY_TEST}")
+    if now.time() < CHECK_TIME:
+        return None
+    tomorrow = now.date() + dt.timedelta(days=1)
+    if cal is None:  # the plug retries every minute, so this is a few minutes of failures
+        return make_reminder("unreadable", f"unreadable-{now.date()}") if _calendar_failures >= 5 else None
+    if is_planned(cal, tomorrow) or not is_workday(tomorrow):
+        return None
+    return make_reminder("missing", f"missing-{tomorrow}", tomorrow)
 
 
 def is_workday(day):
@@ -163,15 +177,12 @@ def format_day(day):
     return f"{day:%A} {day.day} {day:%B}"
 
 
-def notify(kind, day=None):
-    """Errors are left to raise: Lambda then retries the scheduled check."""
+def make_reminder(kind, reminder_id, day=None):
     title, message = MESSAGES[NTFY_LANGUAGE][kind]
     message = message.format(day=format_day(day) if day else "")
-    body = json.dumps({"topic": NTFY_TOPIC, "title": title, "message": message, "tags": ["car"],
-                       "click": "https://calendar.google.com/"})
-    req = urllib.request.Request(NTFY_URL, data=body.encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=10) as r:
-        r.read()
+    return {"id": reminder_id, "url": NTFY_URL, "body": dump(
+        {"topic": NTFY_TOPIC, "title": title, "message": message, "tags": ["car"],
+         "click": "https://calendar.google.com/"})}
 
 
 def get_forecast():

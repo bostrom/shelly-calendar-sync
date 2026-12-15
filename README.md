@@ -24,7 +24,7 @@ How it works:
 - **`src/shelly/shelly-plug.js`** runs on the plug. It fetches that list every 5 minutes, saves it to the plug's
   KVS storage so it survives reboots and internet outages, and checks every 30 seconds whether it should be on.
   It only switches when the calendar's wanted state changes, so a manual toggle lasts until the
-  next interval starts or ends. It's the same script in both modes, and it doesn't use the plug's built-in Schedules.
+  next interval starts or ends. It also passes on reminders from the Lambda. It's the same script in both modes, and it doesn't use the plug's built-in Schedules.
 
 ```
 bin/deploy.sh                  build the zip and create/update the Lambda
@@ -118,7 +118,7 @@ NTFY_TOPIC=heater-some-long-random-string
 | Variable           | Default           | Meaning                                                       |
 |--------------------|-------------------|---------------------------------------------------------------|
 | `NTFY_TOPIC`       | (none)            | Topic to notify. Anyone who knows it can read the messages    |
-| `CHECK_TIME`       | `19:00`           | When to check, in `TZ_NAME`                                   |
+| `CHECK_TIME`       | `19:00`           | When to start reminding, in `TZ_NAME`                         |
 | `NTFY_LANGUAGE`    | `en`              | Language of the messages: `en` or `sv`                        |
 | `HOLIDAYS_COUNTRY` | `FI`              | Country whose public holidays are skipped                     |
 | `NTFY_URL`         | `https://ntfy.sh` | Change it if you run your own ntfy server                     |
@@ -126,17 +126,17 @@ NTFY_TOPIC=heater-some-long-random-string
 - Monday to Friday count as workdays, except public holidays. Monday is checked on Sunday evening.
 - For other days off, add an all-day event, which can span several days. It doesn't need to contain `KEYWORD`.
 - Several phones can subscribe to the same topic, and all of them get the messages.
-- You're also notified if the calendar can't be read.
+- You're also notified if the calendar can't be read for several minutes in the evening.
 
-Send a test notification:
+Once `src/shelly/shelly-plug.js` is running on the plug, send a test message, which arrives within 5 minutes:
 
 ```sh
-aws lambda invoke --function-name ShellyCalendarSync --cli-binary-format raw-in-base64-out \
-  --payload '{"check": "test"}' /dev/stdout
+NTFY_TEST=$(date +%s) bin/deploy.sh
 ```
 
-`deploy.sh` creates an EventBridge schedule named `ShellyCalendarSync-check`. To turn the reminder off, remove
-`NTFY_TOPIC` from `.env` and run `aws scheduler delete-schedule --name ShellyCalendarSync-check`.
+The Lambda decides when a reminder is due, but the plug sends it, so there's no reminder while the plug is offline.
+ntfy limits push notifications per IP address, and since Lambda shares its addresses with other AWS users, messages
+sent from there tend to be stored without popping up on the phone.
 
 #### Check it
 
