@@ -28,6 +28,7 @@ How it works:
 
 ```
 bin/deploy.sh                  build the zip and create/update the Lambda
+bin/deploy-plug.py             upload the script to the plug
 src/lambda/lambda_function.py  the Lambda
 src/lambda/requirements.txt    its dependencies (bundled into the zip)
 src/shelly/shelly-plug.js      the script that runs on the plug
@@ -146,8 +147,26 @@ curl "$(cat plug-url.txt)"
 
 ### 3. Plug
 
-Plug web UI > **Scripts** > **Create script**, paste `src/shelly/shelly-plug.js`, set `URL` to the one in
-`plug-url.txt`, **Save**, **Start**, and enable **Run on startup**. The script's console shows what it does.
+On the same network as the plug, with the plug's address from the Shelly app:
+
+```sh
+PLUG_HOST=192.168.1.50 bin/deploy-plug.py
+```
+
+This uploads `src/shelly/shelly-plug.js` with the URL from `plug-url.txt` filled in, turns on "Run on startup" and
+starts it. If the new script doesn't start, the previous one is put back. Run it again after changing the script.
+
+| Variable        | Default        | Meaning                                      |
+|-----------------|----------------|----------------------------------------------|
+| `PLUG_HOST`     | (required)     | The plug's address                           |
+| `PLUG_PASSWORD` | (none)         | Only if the plug's web UI has a password     |
+| `PLUG_SCRIPT`   | `CalendarSync` | The script's name on the plug                |
+
+These can go in `.env` too. Restarting the script applies the calendar's current state, so avoid doing it while
+the heater should be running: it would start the auto-off timer again.
+
+To do it by hand instead, go to the plug's web UI > **Scripts** > **Create script**, paste the script, set `URL` to
+the one in `plug-url.txt`, **Save**, **Start**, and enable **Run on startup**. The console there shows what it does.
 
 ## Notes
 

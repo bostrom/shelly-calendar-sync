@@ -1,6 +1,6 @@
 // Shelly Plug S Gen3 script: follow a calendar served by the AWS Lambda.
-// Paste into the plug's web UI > Scripts > Create script, set URL, Save, Start,
-// and turn on "Run on startup".
+// Upload it with bin/deploy-plug.py, which fills in URL. Or paste it into the plug's web UI >
+// Scripts > Create script, set URL, Save, Start, and turn on "Run on startup".
 //
 // - Fetches the interval list every FETCH_MIN minutes and keeps the last good copy,
 //   so it keeps switching on time through short internet outages.

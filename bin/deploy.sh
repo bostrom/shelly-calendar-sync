@@ -57,7 +57,7 @@ save_plug_url() {
   token="$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" \
     --query Environment.Variables.TOKEN --output text)"
   (umask 077; echo "${url}?token=${token}" > plug-url.txt)
-  echo "URL for src/shelly/shelly-plug.js saved to plug-url.txt (keep it private)"
+  echo "URL for the plug saved to plug-url.txt (keep it private); bin/deploy-plug.py uploads it with the script"
 }
 
 build
