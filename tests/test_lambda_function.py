@@ -183,12 +183,23 @@ class Reminder(unittest.TestCase):
         self.assertIsNone(self.check((2026, 12, 15), NTFY_TOPIC=""))
 
     def test_messages(self):
-        for language, expected in (("en", "Wednesday 16 December has no event"), ("sv", "Onsdag 16 december saknar")):
+        for language, expected in (
+            ("en", "Wednesday 16 December has no event"),
+            ("fi", "Keskiviikolle 16. joulukuuta ei ole tapahtumaa"),
+            ("sv", "Onsdag 16 december saknar händelse"),
+            ("xx", "Wednesday 16 December has no event"),  # unknown: English
+        ):
             with mock.patch.multiple(lf, NTFY_LANGUAGE=language, NTFY_TOPIC="topic"):
                 got = {k: lf.make_reminder(k, k, dt.date(2026, 12, 16)) for k in lf.MESSAGES["en"]}
             sent = json.loads(got["missing"]["body"])
             self.assertTrue(sent["message"].startswith(expected), sent)
             self.assertTrue(got["missing"]["body"].isascii())
+
+    def test_languages_are_complete(self):
+        for language, texts in lf.MESSAGES.items():
+            self.assertEqual(texts.keys(), lf.MESSAGES["en"].keys(), language)
+        for language, (_, weekdays, months) in lf.DATES.items():
+            self.assertEqual((len(weekdays), len(months)), (7, 12), language)
 
     def test_test_message(self):
         sent = int(dt.datetime(2026, 12, 15, 12, tzinfo=lf.TZ).timestamp())

@@ -119,7 +119,7 @@ NTFY_TOPIC=heater-some-long-random-string
 |--------------------|-------------------|---------------------------------------------------------------|
 | `NTFY_TOPIC`       | (none)            | Topic to notify. Anyone who knows it can read the messages    |
 | `CHECK_TIME`       | `19:00`           | When to start reminding, in `TZ_NAME`                         |
-| `NTFY_LANGUAGE`    | `en`              | Language of the messages: `en` or `sv`                        |
+| `NTFY_LANGUAGE`    | `en`              | Language of the messages: `en`, `fi` or `sv`                  |
 | `HOLIDAYS_COUNTRY` | `FI`              | Country whose public holidays are skipped                     |
 | `NTFY_URL`         | `https://ntfy.sh` | Change it if you run your own ntfy server                     |
 

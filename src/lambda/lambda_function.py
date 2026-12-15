@@ -26,7 +26,7 @@ ntfy limits push notifications per IP address, and Lambda shares its addresses w
   NTFY_TEST        unix time; sends a test message if it's less than 30 minutes ago
   NTFY_TOPIC       ntfy topic to notify; anyone who knows the name can read it, so make it long and random
   NTFY_URL         default https://ntfy.sh
-  NTFY_LANGUAGE    "en" (default) or "sv"
+  NTFY_LANGUAGE    "en" (default), "fi" or "sv"
   HOLIDAYS_COUNTRY public holidays to skip (default FI)
 
 Runtime: Python 3.12/3.13. Dependencies (pure Python) go in the zip, see bin/deploy.sh.
@@ -74,6 +74,13 @@ MESSAGES = {  # title, text
         "unreadable": ("Calendar problem", "The heater calendar can't be read, so new events may not reach the plug."),
         "test": ("Test", "Reminders about missing heater events will show up here."),
     },
+    "fi": {
+        "missing": ("Huomenna ei ole tapahtumaa", "{day} ei ole tapahtumaa kalenterissa, joten moottorinlämmitin "
+                    "ei käynnisty. Lisää tapahtuma, tai koko päivän tapahtuma, jos kyseessä on vapaapäivä."),
+        "unreadable": ("Ongelma kalenterissa", "Lämmittimen kalenteria ei voi lukea, "
+                       "joten uudet tapahtumat eivät ehkä välity lämmittimelle."),
+        "test": ("Testi", "Saat tänne muistutuksen, kun lämmittimen kalenterista puuttuu tapahtuma."),
+    },
     "sv": {
         "missing": ("Ingen händelse i morgon", "{day} saknar händelse i kalendern, så motorvärmaren startar inte. "
                     "Lägg till en händelse, eller en heldagshändelse om det är en ledig dag."),
@@ -82,9 +89,16 @@ MESSAGES = {  # title, text
         "test": ("Test", "Här får du påminnelser när motorvärmaren saknar händelser i kalendern."),
     },
 }
-WEEKDAYS_SV = ("Måndag", "Tisdag", "Onsdag", "Torsdag", "Fredag", "Lördag", "Söndag")
-MONTHS_SV = ("januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti",
-             "september", "oktober", "november", "december")
+# Date format, weekdays from Monday and months, inflected to fit the "missing" text. English uses strftime.
+DATES = {
+    "sv": ("{weekday} {day} {month}",
+           "Måndag Tisdag Onsdag Torsdag Fredag Lördag Söndag".split(),
+           "januari februari mars april maj juni juli augusti september oktober november december".split()),
+    "fi": ("{weekday} {day}. {month}",
+           "Maanantaille Tiistaille Keskiviikolle Torstaille Perjantaille Lauantaille Sunnuntaille".split(),
+           "tammikuuta helmikuuta maaliskuuta huhtikuuta toukokuuta kesäkuuta heinäkuuta elokuuta "
+           "syyskuuta lokakuuta marraskuuta joulukuuta".split()),
+}
 
 _forecast = {}  # unix hour -> deg C, reused while the Lambda stays warm
 _forecast_time = 0
@@ -172,13 +186,14 @@ def is_planned(cal, day):
 
 
 def format_day(day):
-    if NTFY_LANGUAGE == "sv":
-        return f"{WEEKDAYS_SV[day.weekday()]} {day.day} {MONTHS_SV[day.month - 1]}"
-    return f"{day:%A} {day.day} {day:%B}"
+    if NTFY_LANGUAGE not in DATES:
+        return f"{day:%A} {day.day} {day:%B}"
+    pattern, weekdays, months = DATES[NTFY_LANGUAGE]
+    return pattern.format(weekday=weekdays[day.weekday()], day=day.day, month=months[day.month - 1])
 
 
 def make_reminder(kind, reminder_id, day=None):
-    title, message = MESSAGES[NTFY_LANGUAGE][kind]
+    title, message = MESSAGES.get(NTFY_LANGUAGE, MESSAGES["en"])[kind]
     message = message.format(day=format_day(day) if day else "")
     return {"id": reminder_id, "url": NTFY_URL, "body": dump(
         {"topic": NTFY_TOPIC, "title": title, "message": message, "tags": ["car"],
