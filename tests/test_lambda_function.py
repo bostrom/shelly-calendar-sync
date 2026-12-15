@@ -1,0 +1,130 @@
+"""Run from the repo root: python3 -m unittest discover -s tests -v
+(needs icalendar and recurring-ical-events installed)"""
+
+import datetime as dt
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src", "lambda"))
+os.environ.setdefault("TOKEN", "secret")
+os.environ.setdefault("TZ_NAME", "Europe/Helsinki")
+
+import icalendar  # noqa: E402
+
+import lambda_function as lf  # noqa: E402
+
+UTC = dt.timezone.utc
+NOW = dt.datetime(2026, 12, 15, 10, 0, tzinfo=UTC)
+
+ICS = b"""BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//test//EN
+BEGIN:VEVENT
+UID:past
+DTSTART:20261215T060000Z
+DTEND:20261215T070000Z
+SUMMARY:Already over
+END:VEVENT
+BEGIN:VEVENT
+UID:running
+DTSTART:20261215T090000Z
+DTEND:20261215T110000Z
+SUMMARY:Heater running
+END:VEVENT
+BEGIN:VEVENT
+UID:overlap
+DTSTART:20261215T103000Z
+DTEND:20261215T120000Z
+SUMMARY:Heater overlap
+END:VEVENT
+BEGIN:VEVENT
+UID:cancelled
+DTSTART:20261215T140000Z
+DTEND:20261215T150000Z
+STATUS:CANCELLED
+SUMMARY:Heater cancelled
+END:VEVENT
+BEGIN:VEVENT
+UID:floating
+DTSTART:20261216T080000
+DURATION:PT30M
+SUMMARY:Floating local time
+END:VEVENT
+BEGIN:VEVENT
+UID:daily
+DTSTART:20261215T200000Z
+DTEND:20261215T210000Z
+RRULE:FREQ=DAILY;COUNT=5
+SUMMARY:Heater daily
+END:VEVENT
+BEGIN:VEVENT
+UID:allday
+DTSTART;VALUE=DATE:20261216
+DTEND;VALUE=DATE:20261217
+SUMMARY:All day
+END:VEVENT
+END:VCALENDAR
+"""
+
+
+def ts(*args, tz=UTC):
+    return int(dt.datetime(*args, tzinfo=tz).timestamp())
+
+
+def intervals(**env):
+    cal = icalendar.Calendar.from_ical(ICS)
+    with mock.patch.multiple(lf, **{"KEYWORD": "", "ALL_DAY_EVENTS": "ignore", **env}):
+        return [[int(s.timestamp()), int(e.timestamp())] for s, e in lf.get_intervals(cal, NOW)]
+
+
+class GetIntervals(unittest.TestCase):
+    def test_default(self):
+        hel = lf.TZ
+        self.assertEqual(intervals(), [
+            [ts(2026, 12, 15, 9), ts(2026, 12, 15, 12)],         # running + overlap merged
+            [ts(2026, 12, 15, 20), ts(2026, 12, 15, 21)],
+            [ts(2026, 12, 16, 8, tz=hel), ts(2026, 12, 16, 8, 30, tz=hel)],  # floating = Helsinki
+            [ts(2026, 12, 16, 20), ts(2026, 12, 16, 21)],
+        ])
+
+    def test_keyword(self):
+        self.assertEqual(intervals(KEYWORD="heater"), [
+            [ts(2026, 12, 15, 9), ts(2026, 12, 15, 12)],
+            [ts(2026, 12, 15, 20), ts(2026, 12, 15, 21)],
+            [ts(2026, 12, 16, 20), ts(2026, 12, 16, 21)],
+        ])
+
+    def test_all_day_included(self):
+        hel = lf.TZ
+        got = intervals(ALL_DAY_EVENTS="include", KEYWORD="all day")
+        self.assertEqual(got, [[ts(2026, 12, 16, tz=hel), ts(2026, 12, 17, tz=hel)]])
+
+    def test_merge_touching(self):
+        a = dt.datetime(2026, 1, 1, 1, tzinfo=UTC)
+        b = dt.datetime(2026, 1, 1, 2, tzinfo=UTC)
+        c = dt.datetime(2026, 1, 1, 3, tzinfo=UTC)
+        self.assertEqual(lf.merge([(b, c), (a, b)]), [(a, c)])
+
+
+class Handler(unittest.TestCase):
+    def test_bad_token(self):
+        self.assertEqual(lf.lambda_handler({"queryStringParameters": {"token": "nope"}}, None)["statusCode"], 403)
+        self.assertEqual(lf.lambda_handler({}, None)["statusCode"], 403)
+
+    def test_ok(self):
+        with mock.patch.object(lf, "fetch_calendar", return_value=icalendar.Calendar.from_ical(ICS)):
+            res = lf.lambda_handler({"queryStringParameters": {"token": "secret"}}, None)
+        self.assertEqual(res["statusCode"], 200)
+        self.assertIn("i", json.loads(res["body"]))
+
+    def test_fetch_failure(self):
+        with mock.patch.object(lf, "fetch_calendar", side_effect=OSError("down")):
+            res = lf.lambda_handler({"queryStringParameters": {"token": "secret"}}, None)
+        self.assertEqual(res["statusCode"], 502)
+
+
+if __name__ == "__main__":
+    unittest.main()
