@@ -119,11 +119,13 @@ NTFY_TOPIC=heater-some-long-random-string
 |--------------------|-------------------|---------------------------------------------------------------|
 | `NTFY_TOPIC`       | (none)            | Topic to notify. Anyone who knows it can read the messages    |
 | `CHECK_TIME`       | `19:00`           | When to check, in `TZ_NAME`                                   |
+| `NTFY_LANGUAGE`    | `en`              | Language of the messages: `en` or `sv`                        |
 | `HOLIDAYS_COUNTRY` | `FI`              | Country whose public holidays are skipped                     |
 | `NTFY_URL`         | `https://ntfy.sh` | Change it if you run your own ntfy server                     |
 
 - Monday to Friday count as workdays, except public holidays. Monday is checked on Sunday evening.
 - For other days off, add an all-day event, which can span several days. It doesn't need to contain `KEYWORD`.
+- Several phones can subscribe to the same topic, and all of them get the messages.
 - You're also notified if the calendar can't be read.
 
 Send a test notification:

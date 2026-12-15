@@ -22,6 +22,7 @@ ready to leave, and the plug is switched on ahead of it, depending on the foreca
 Missing event reminder, sent when the function is invoked with {"check": "tomorrow"} (see deploy.sh):
   NTFY_TOPIC       ntfy topic to notify; anyone who knows the name can read it, so make it long and random
   NTFY_URL         default https://ntfy.sh
+  NTFY_LANGUAGE    "en" (default) or "sv"
   HOLIDAYS_COUNTRY public holidays to skip (default FI)
 
 Runtime: Python 3.12/3.13. Dependencies (pure Python) go in the zip, see bin/deploy.sh.
@@ -57,7 +58,27 @@ FORECAST_MAX_AGE = 30 * 60  # seconds
 
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
 NTFY_URL = os.environ.get("NTFY_URL", "https://ntfy.sh")
+NTFY_LANGUAGE = os.environ.get("NTFY_LANGUAGE", "en")
 HOLIDAYS_COUNTRY = os.environ.get("HOLIDAYS_COUNTRY", "FI")
+
+MESSAGES = {  # title, text
+    "en": {
+        "missing": ("No event for tomorrow", "{day} has no event in the calendar, so the heater won't start. "
+                    "Add an event, or an all-day event if it's a day off."),
+        "unreadable": ("Calendar problem", "The heater calendar can't be read, so new events may not reach the plug."),
+        "test": ("Test", "Reminders about missing heater events will show up here."),
+    },
+    "sv": {
+        "missing": ("Ingen händelse i morgon", "{day} saknar händelse i kalendern, så motorvärmaren startar inte. "
+                    "Lägg till en händelse, eller en heldagshändelse om det är en ledig dag."),
+        "unreadable": ("Problem med kalendern", "Det går inte att läsa motorvärmarens kalender, "
+                       "så nya händelser kanske inte når värmaren."),
+        "test": ("Test", "Här får du påminnelser när motorvärmaren saknar händelser i kalendern."),
+    },
+}
+WEEKDAYS_SV = ("Måndag", "Tisdag", "Onsdag", "Torsdag", "Fredag", "Lördag", "Söndag")
+MONTHS_SV = ("januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti",
+             "september", "oktober", "november", "december")
 
 _forecast = {}  # unix hour -> deg C, reused while the Lambda stays warm
 _forecast_time = 0
@@ -69,7 +90,7 @@ def lambda_handler(event, context):
     if check == "tomorrow":
         return check_tomorrow(dt.datetime.now(TZ).date())
     if check == "test":
-        notify("Test", "Reminders about missing heater events will show up here.")
+        notify("test")
         return {"result": "sent"}
 
     params = (event or {}).get("queryStringParameters") or {}
@@ -107,11 +128,8 @@ def check_tomorrow(today):
         except Exception as e:
             print(f"calendar check failed: {e!r}")
             result = "unreadable"
-    if result == "missing":
-        notify("No event for tomorrow", f"{day:%A} {day.day} {day:%B} has no event in the calendar, "
-               "so the heater won't start. Add an event, or an all-day event if it's a day off.")
-    elif result == "unreadable":
-        notify("Calendar problem", "The heater calendar can't be read, so new events may not reach the plug.")
+    if result in ("missing", "unreadable"):
+        notify(result, day)
     print(f"check {day}: {result}")
     return {"day": str(day), "result": result}
 
@@ -139,8 +157,16 @@ def is_planned(cal, day):
     return False
 
 
-def notify(title, message):
+def format_day(day):
+    if NTFY_LANGUAGE == "sv":
+        return f"{WEEKDAYS_SV[day.weekday()]} {day.day} {MONTHS_SV[day.month - 1]}"
+    return f"{day:%A} {day.day} {day:%B}"
+
+
+def notify(kind, day=None):
     """Errors are left to raise: Lambda then retries the scheduled check."""
+    title, message = MESSAGES[NTFY_LANGUAGE][kind]
+    message = message.format(day=format_day(day) if day else "")
     body = json.dumps({"topic": NTFY_TOPIC, "title": title, "message": message, "tags": ["car"],
                        "click": "https://calendar.google.com/"})
     req = urllib.request.Request(NTFY_URL, data=body.encode(), headers={"Content-Type": "application/json"})

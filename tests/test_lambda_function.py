@@ -178,6 +178,15 @@ class CheckTomorrow(unittest.TestCase):
         self.assertEqual(self.check((2026, 12, 23)), "day off")  # Christmas Eve
         self.assertEqual(self.check((2027, 1, 5)), "day off")    # Epiphany
 
+    def test_messages(self):
+        for language, expected in (("en", "Wednesday 16 December has no event"), ("sv", "Onsdag 16 december saknar")):
+            with mock.patch.object(lf, "NTFY_LANGUAGE", language), \
+                    mock.patch.object(lf.urllib.request, "urlopen") as urlopen:
+                for kind in ("missing", "unreadable", "test"):
+                    lf.notify(kind, dt.date(2026, 12, 16))
+            sent = json.loads(urlopen.call_args_list[0][0][0].data)
+            self.assertTrue(sent["message"].startswith(expected), sent)
+
     def test_unreadable_calendar(self):
         with mock.patch.object(lf, "fetch_calendar", side_effect=OSError("down")), \
                 mock.patch.object(lf, "notify") as notify:
