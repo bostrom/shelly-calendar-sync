@@ -37,8 +37,11 @@ ICS_URL='https://calendar.google.com/calendar/ical/.../basic.ics' bin/deploy.sh
 ```
 
 The first run creates an IAM role, the function (Python 3.13, 25 s timeout, 256 MB) and a public
-function URL, generates a token and prints the full URL for the plug. Later runs (`bin/deploy.sh`)
-only update the code, plus any environment variables you set on the command line.
+function URL, and generates a token. If the function (`FUNCTION_NAME`, default `ShellyCalendarSync`)
+already exists, it updates the code, timeout and memory and keeps any settings you don't override.
+Either way, the full URL for the plug is saved to `plug-url.txt`.
+
+Settings can also go in a `.env` file in the repo root. Both files are git-ignored.
 
 | Variable          | Default           | Meaning                                                  |
 |-------------------|-------------------|----------------------------------------------------------|
@@ -49,12 +52,26 @@ only update the code, plus any environment variables you set on the command line
 | `LOOKAHEAD_HOURS` | `48`              | How far ahead to send events                             |
 | `ALL_DAY_EVENTS`  | `ignore`          | `include` to switch on for whole all-day events          |
 
-Check it: `curl 'https://...lambda-url.eu-north-1.on.aws/?token=...'`
+#### Engine heater mode
+
+Set `LATITUDE` and `LONGITUDE` to have events mean "work starts" instead of "on". The plug then switches
+on ahead of each event, depending on the [Open-Meteo](https://open-meteo.com/) forecast, and off when the
+event starts. How long the event lasts doesn't matter, and all-day events are ignored.
+
+| Variable           | Default             | Meaning                                                   |
+|--------------------|---------------------|-----------------------------------------------------------|
+| `LATITUDE`, `LONGITUDE` | (none)         | Where the car is parked                                   |
+| `LEAVE_BEFORE_MIN` | `0`                 | How long before the event you drive off                   |
+| `HEAT_TABLE`       | `2:30,-5:45,-10:60` | At or below each temperature (°C), heat for this many minutes; no heating when warmer |
+
+Without a forecast it uses the longest time in the table. Set the plug's own auto-off timer as a backstop.
+
+Check it: `curl "$(cat plug-url.txt)"`
 
 ### 3. Plug
 
-Plug web UI > **Scripts** > **Create script**, paste `src/shelly/shelly-plug.js`, set `URL` to the one printed by
-`bin/deploy.sh`, **Save**, **Start**, and enable **Run on startup**. The script's console shows what it does.
+Plug web UI > **Scripts** > **Create script**, paste `src/shelly/shelly-plug.js`, set `URL` to the one in
+`plug-url.txt`, **Save**, **Start**, and enable **Run on startup**. The script's console shows what it does.
 
 ## Notes
 

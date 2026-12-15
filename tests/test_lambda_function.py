@@ -109,6 +109,35 @@ class GetIntervals(unittest.TestCase):
         self.assertEqual(lf.merge([(b, c), (a, b)]), [(a, c)])
 
 
+class HeaterMode(unittest.TestCase):
+    def test_table(self):
+        for temp, minutes in [(2.1, 0), (2, 30), (-4.9, 30), (-5, 45), (-9.9, 45), (-10, 60), (-30, 60), (None, 60)]:
+            self.assertEqual(lf.heating_time(temp), dt.timedelta(minutes=minutes), temp)
+
+    def heater(self, temp, **env):
+        forecast = {h: temp for h in range(ts(2026, 12, 15), ts(2026, 12, 19), 3600)}
+        with mock.patch.object(lf, "get_forecast", return_value=forecast):
+            return intervals(LATITUDE="60", LONGITUDE="25", KEYWORD="daily", **env)
+
+    def test_heats_before_event(self):
+        self.assertEqual(self.heater(-7), [
+            [ts(2026, 12, 15, 19, 15), ts(2026, 12, 15, 20)],
+            [ts(2026, 12, 16, 19, 15), ts(2026, 12, 16, 20)],
+        ])
+
+    def test_leave_before(self):
+        got = self.heater(-20, LEAVE_BEFORE=dt.timedelta(minutes=20))
+        self.assertEqual(got[0], [ts(2026, 12, 15, 18, 40), ts(2026, 12, 15, 20)])
+
+    def test_mild_weather(self):
+        self.assertEqual(self.heater(5, LEAVE_BEFORE=dt.timedelta(minutes=20)), [])
+
+    def test_forecast_failure(self):
+        with mock.patch.multiple(lf, _forecast={}, _forecast_time=0), \
+                mock.patch.object(lf.urllib.request, "urlopen", side_effect=OSError("down")):
+            self.assertEqual(lf.get_forecast(), {})
+
+
 class Handler(unittest.TestCase):
     def test_bad_token(self):
         self.assertEqual(lf.lambda_handler({"queryStringParameters": {"token": "nope"}}, None)["statusCode"], 403)

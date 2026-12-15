@@ -12,6 +12,13 @@ Environment variables:
   LOOKAHEAD_HOURS  default 48
   ALL_DAY_EVENTS   "ignore" (default) or "include"
 
+Engine heater mode, on when LATITUDE and LONGITUDE are set: an event's start is when work starts,
+and the plug is on for a while before that, depending on the forecast (Open-Meteo, no API key):
+  LATITUDE, LONGITUDE  where the car is parked
+  LEAVE_BEFORE_MIN     how long before the event you drive off (default 0)
+  HEAT_TABLE           "max temperature:minutes" pairs (default "2:30,-5:45,-10:60");
+                       warmer than the highest temperature means no heating
+
 Runtime: Python 3.12/3.13. Dependencies (pure Python) go in the zip, see bin/deploy.sh.
 """
 
@@ -19,6 +26,7 @@ import datetime as dt
 import hmac
 import json
 import os
+import time
 import urllib.request
 from zoneinfo import ZoneInfo
 
@@ -32,6 +40,18 @@ TZ = ZoneInfo(os.environ.get("TZ_NAME", "Europe/Helsinki"))
 LOOKAHEAD_HOURS = int(os.environ.get("LOOKAHEAD_HOURS", "48"))
 ALL_DAY_EVENTS = os.environ.get("ALL_DAY_EVENTS", "ignore")
 MAX_INTERVALS = 20  # keeps the response small for the plug
+
+LATITUDE = os.environ.get("LATITUDE", "")
+LONGITUDE = os.environ.get("LONGITUDE", "")
+LEAVE_BEFORE = dt.timedelta(minutes=int(os.environ.get("LEAVE_BEFORE_MIN", "0")))
+HEAT_TABLE = sorted(  # coldest first
+    (float(t), int(m))
+    for t, m in (pair.split(":") for pair in os.environ.get("HEAT_TABLE", "2:30,-5:45,-10:60").split(","))
+)
+FORECAST_MAX_AGE = 30 * 60  # seconds
+
+_forecast = {}  # unix hour -> deg C, reused while the Lambda stays warm
+_forecast_time = 0
 
 
 def lambda_handler(event, context):
@@ -60,7 +80,43 @@ def fetch_calendar():
         return icalendar.Calendar.from_ical(r.read())
 
 
+def get_forecast():
+    """Hourly temperatures. On failure, whatever was fetched earlier (possibly nothing)."""
+    global _forecast, _forecast_time
+    if time.time() - _forecast_time > FORECAST_MAX_AGE:
+        url = (
+            f"https://api.open-meteo.com/v1/forecast?latitude={LATITUDE}&longitude={LONGITUDE}"
+            f"&hourly=temperature_2m&timeformat=unixtime&forecast_days={LOOKAHEAD_HOURS // 24 + 2}"
+        )
+        try:
+            with urllib.request.urlopen(url, timeout=5) as r:
+                hourly = json.load(r)["hourly"]
+            _forecast = {t: c for t, c in zip(hourly["time"], hourly["temperature_2m"]) if c is not None}
+            _forecast_time = time.time()
+        except Exception as e:
+            print(f"forecast fetch failed: {e!r}")
+    return _forecast
+
+
+def heating_time(temp):
+    if temp is None:  # no forecast: better too warm than a cold engine
+        return dt.timedelta(minutes=max(m for _, m in HEAT_TABLE))
+    for limit, minutes in HEAT_TABLE:
+        if temp <= limit:
+            return dt.timedelta(minutes=minutes)
+    return dt.timedelta(0)
+
+
+def heating_interval(work_start, forecast):
+    """Heat up until departure, and stay on until work starts in case of a late departure."""
+    leave = work_start - LEAVE_BEFORE
+    hour = round(leave.timestamp() / 3600) * 3600
+    heat = heating_time(forecast.get(hour))
+    return (leave - heat, work_start) if heat else (work_start, work_start)
+
+
 def get_intervals(cal, now):
+    heater_mode = bool(LATITUDE and LONGITUDE)
     end = now + dt.timedelta(hours=LOOKAHEAD_HOURS)
     out = []
     for ev in recurring_ical_events.of(cal).between(now - dt.timedelta(days=1), end):
@@ -74,11 +130,13 @@ def get_intervals(cal, now):
             start = aware(start)
             stop = aware(stop) if stop else start + ev.decoded("DURATION", dt.timedelta(0))
         else:  # all-day event
-            if ALL_DAY_EVENTS != "include":
+            if heater_mode or ALL_DAY_EVENTS != "include":
                 continue
             stop = stop or start + ev.decoded("DURATION", dt.timedelta(days=1))
             start = dt.datetime.combine(start, dt.time(), TZ)
             stop = dt.datetime.combine(stop, dt.time(), TZ)
+        if heater_mode:
+            start, stop = heating_interval(start, get_forecast())
         if stop > now and stop > start:
             out.append((start, stop))
     return merge(out)
