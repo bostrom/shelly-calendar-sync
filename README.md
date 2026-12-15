@@ -31,7 +31,7 @@ bin/deploy.sh                  build the zip and create/update the Lambda
 src/lambda/lambda_function.py  the Lambda
 src/lambda/requirements.txt    its dependencies (bundled into the zip)
 src/shelly/shelly-plug.js      the script that runs on the plug
-tests/                         unit tests for the Lambda
+tests/                         tests for the Lambda and the plug script
 ```
 
 ## Setup
@@ -167,3 +167,6 @@ Plug web UI > **Scripts** > **Create script**, paste `src/shelly/shelly-plug.js`
 python3 -m pip install -r src/lambda/requirements.txt
 python3 -m unittest discover -s tests -v
 ```
+
+The plug script is tested on a simulated plug. That needs [Node.js](https://nodejs.org/), except on macOS, and is
+skipped if there is no JavaScript engine.
