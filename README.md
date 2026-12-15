@@ -11,8 +11,9 @@ Open-Meteo ──(forecast)──────────────┘
 
 There are two modes:
 
-- **Engine heater:** an event's start is when work starts. The plug switches on ahead of it, earlier in colder
-  weather, and not at all when it's mild. See [Engine heater mode](#engine-heater-mode).
+- **Engine heater:** create an event that starts when you start work, for example at 07:45. The Lambda works out
+  when to switch the plug on before that: earlier in colder weather, and not at all when it's mild.
+  See [Engine heater mode](#engine-heater-mode).
 - **Plain calendar** (default): the plug is on for exactly as long as each event lasts. No forecast is used.
 
 How it works:

@@ -12,8 +12,8 @@ Environment variables:
   LOOKAHEAD_HOURS  default 48
   ALL_DAY_EVENTS   "ignore" (default) or "include"
 
-Engine heater mode, on when LATITUDE and LONGITUDE are set: an event's start is when work starts,
-and the plug is on for a while before that, depending on the forecast (Open-Meteo, no API key):
+Engine heater mode, on when LATITUDE and LONGITUDE are set: events start when work starts, not when
+the heater should. The plug is switched on ahead of them, depending on the forecast (Open-Meteo, no API key):
   LATITUDE, LONGITUDE  where the car is parked
   LEAVE_BEFORE_MIN     how long before the event you drive off (default 0)
   HEAT_TABLE           "max temperature:minutes" pairs (default "2:30,-5:45,-10:60");
