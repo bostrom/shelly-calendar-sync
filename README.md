@@ -1,17 +1,29 @@
 # Shelly Calendar Sync
 
-Switch a Shelly Plug S Gen3 on and off from a Google Calendar. An event on the calendar means "on".
+Control a Shelly Gen3 plug from a Google Calendar. It was made for a car's engine heater: put work shifts
+on the calendar, and the heater runs before each one for as long as the weather calls for.
 
 ```
-Google Calendar ──(secret iCal URL)──> AWS Lambda ──(JSON intervals)──> Shelly script ──> relay
+Google Calendar ──(secret iCal URL)──┐
+                                     ├──> AWS Lambda ──(JSON intervals)──> Shelly script ──> relay
+Open-Meteo ──(forecast)──────────────┘
 ```
 
-- **`src/lambda/lambda_function.py`** reads the calendar's secret iCal feed, expands recurring events and returns
-  the next 48 hours as merged `[start, end]` pairs in Unix seconds: `{"i": [[1765792800, 1765803600], ...]}`.
+There are two modes:
+
+- **Engine heater:** an event's start is when work starts. The plug switches on ahead of it, earlier in colder
+  weather, and not at all when it's mild. See [Engine heater mode](#engine-heater-mode).
+- **Plain calendar** (default): the plug is on for exactly as long as each event lasts. No forecast is used.
+
+How it works:
+
+- **`src/lambda/lambda_function.py`** reads the calendar's secret iCal feed, expands recurring events, works out
+  when the plug should be on and returns the next 48 hours as merged `[start, end]` pairs in Unix seconds:
+  `{"i": [[1765792800, 1765803600], ...]}`.
 - **`src/shelly/shelly-plug.js`** runs on the plug. It fetches that list every 5 minutes, saves it to the plug's
-  KVS storage so it survives reboots and internet outages, and checks every 30 seconds whether an event is running.
-  It only switches when the calendar's wanted state changes, so a manual toggle lasts until the next
-  event starts or ends.
+  KVS storage so it survives reboots and internet outages, and checks every 30 seconds whether it should be on.
+  It only switches when the calendar's wanted state changes, so a manual toggle lasts until the
+  next interval starts or ends. It's the same script in both modes, and it doesn't use the plug's built-in Schedules.
 
 ```
 bin/deploy.sh                  build the zip and create/update the Lambda
@@ -54,19 +66,46 @@ Settings can also go in a `.env` file in the repo root. Both files are git-ignor
 
 #### Engine heater mode
 
-Set `LATITUDE` and `LONGITUDE` to have events mean "work starts" instead of "on". The plug then switches
-on ahead of each event, depending on the [Open-Meteo](https://open-meteo.com/) forecast, and off when the
-event starts. How long the event lasts doesn't matter, and all-day events are ignored.
+Turned on by setting `LATITUDE` and `LONGITUDE`, for example in `.env`:
 
-| Variable           | Default             | Meaning                                                   |
-|--------------------|---------------------|-----------------------------------------------------------|
-| `LATITUDE`, `LONGITUDE` | (none)         | Where the car is parked                                   |
-| `LEAVE_BEFORE_MIN` | `0`                 | How long before the event you drive off                   |
-| `HEAT_TABLE`       | `2:30,-5:45,-10:60` | At or below each temperature (°C), heat for this many minutes; no heating when warmer |
+```sh
+ICS_URL='https://calendar.google.com/calendar/ical/.../basic.ics'
+LATITUDE=60.17
+LONGITUDE=24.94
+LEAVE_BEFORE_MIN=10
+```
 
-Without a forecast it uses the longest time in the table. Set the plug's own auto-off timer as a backstop.
+| Variable                | Default             | Meaning                                 |
+|-------------------------|---------------------|-----------------------------------------|
+| `LATITUDE`, `LONGITUDE` | (none)              | Where the car is parked                 |
+| `LEAVE_BEFORE_MIN`      | `0`                 | How long before the event you drive off |
+| `HEAT_TABLE`            | `2:30,-5:45,-10:60` | `max temperature:minutes` pairs         |
 
-Check it: `curl "$(cat plug-url.txt)"`
+The default table means:
+
+| Forecast at departure | Heating before departure |
+|-----------------------|--------------------------|
+| Above +2 °C           | None                     |
+| +2 °C or colder       | 30 min                   |
+| -5 °C or colder       | 45 min                   |
+| -10 °C or colder      | 60 min                   |
+
+With the settings above, an event at 07:00 and a forecast of -7 °C, the plug is on from 06:05 to 07:00:
+departure is at 06:50, and heating starts 45 minutes before that.
+
+- The plug switches off when the event starts. How long the event lasts doesn't matter.
+- All-day events are ignored, whatever `ALL_DAY_EVENTS` says.
+- If the forecast can't be fetched, the last one is reused if there is one. Otherwise it heats for the longest
+  time in the table.
+- Start times can shift a little as the forecast is updated.
+- Set the plug's own auto-off timer too, for example to 60 minutes. It stops the heater even if the script
+  doesn't, such as when the car stays plugged in on a sick day.
+
+#### Check it
+
+```sh
+curl "$(cat plug-url.txt)"
+```
 
 ### 3. Plug
 
@@ -76,11 +115,14 @@ Plug web UI > **Scripts** > **Create script**, paste `src/shelly/shelly-plug.js`
 ## Notes
 
 - The URL contains the token, so treat it like a password. Anyone with it can read when your plug is on.
-- Changes in Google Calendar can take a while to show up in the iCal feed, and the plug fetches every
-  5 minutes, so expect some delay after editing an event.
+- The plug fetches every 5 minutes, and Google can take a while to update the iCal feed. Save changes at least
+  10 minutes before the plug should switch on, or they may be missed.
 - KVS holds about 250 bytes, so only the first ~15 intervals are kept across a reboot. That's plenty
   for bridging an outage.
-- After a reboot, the plug applies the calendar's current state even if you had toggled it by hand.
+- After a reboot, the plug applies the calendar's current state even if you had toggled it by hand or the
+  auto-off timer had switched it off.
+
+- Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0), free for non-commercial use.
 
 ## Tests
 
