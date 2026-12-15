@@ -12,13 +12,16 @@ Settings, from the shell or the git-ignored .env file in the repo root, which wi
   PLUG_SCRIPT    the script's name on the plug (default CalendarSync)
 """
 
+import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
-import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 CHUNK = 1024  # the plug can't take the whole script in one request
@@ -37,22 +40,38 @@ def load_env():
                 os.environ[name] = value
 
 
+def sha256(*parts):
+    return hashlib.sha256(":".join(parts).encode()).hexdigest()
+
+
+def login_header(challenge, path):
+    """Answer the plug's digest challenge. Not left to urllib, which only knows SHA-256 in newer Pythons."""
+    c = dict(re.findall(r'(\w+)="?([^",]+)"?', challenge))
+    cnonce = secrets.token_hex(8)
+    response = sha256(sha256("admin", c["realm"], os.environ["PLUG_PASSWORD"]),
+                      c["nonce"], "00000001", cnonce, "auth", sha256("POST", path))
+    return (f'Digest username="admin", realm="{c["realm"]}", nonce="{c["nonce"]}", uri="{path}", '
+            f'algorithm=SHA-256, qop=auth, nc=00000001, cnonce="{cnonce}", response="{response}"')
+
+
 def rpc(method, **params):
-    # curl, because the plug's password check (SHA-256 digest) isn't supported by older Pythons.
-    cmd = ["curl", "-sS", "-m", "15", "-d", "@-", f"http://{os.environ['PLUG_HOST']}/rpc/{method}"]
-    if os.environ.get("PLUG_PASSWORD"):
-        cmd += ["--digest", "-u", "admin:" + os.environ["PLUG_PASSWORD"]]
-    run = subprocess.run(cmd, input=json.dumps(params), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                         universal_newlines=True)
-    if run.returncode:
-        raise RuntimeError(f"can't reach the plug: {run.stderr.strip()}")
-    try:
-        result = json.loads(run.stdout) if run.stdout.strip() else {}
-    except ValueError:
-        raise RuntimeError(f"{method}: unexpected answer, is PLUG_PASSWORD right? {run.stdout[:100]!r}")
-    if isinstance(result, dict) and "code" in result and "message" in result:
-        raise RuntimeError(f"{method}: {result['message']}")
-    return result or {}
+    path = f"/rpc/{method}"
+    req = urllib.request.Request(f"http://{os.environ['PLUG_HOST']}{path}", data=json.dumps(params).encode(),
+                                 headers={"Content-Type": "application/json"})
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(req, timeout=15) as r:
+                return json.loads(r.read() or b"null") or {}
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                raise RuntimeError(f"{method}: {e.code} {e.read().decode(errors='replace')[:200]}")
+            if not os.environ.get("PLUG_PASSWORD"):
+                raise RuntimeError("the plug has a password, set PLUG_PASSWORD")
+            if attempt == 2:
+                raise RuntimeError("PLUG_PASSWORD is wrong")
+            req.add_header("Authorization", login_header(e.headers["WWW-Authenticate"], path))
+        except OSError as e:
+            raise RuntimeError(f"can't reach the plug: {e}")
 
 
 def get_code(script_id):
