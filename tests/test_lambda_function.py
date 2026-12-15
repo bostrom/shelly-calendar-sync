@@ -138,10 +138,61 @@ class HeaterMode(unittest.TestCase):
             self.assertEqual(lf.get_forecast(), {})
 
 
+class CheckTomorrow(unittest.TestCase):
+    def check(self, today, *events, **env):
+        body = "".join(f"BEGIN:VEVENT\nUID:{i}\n{e}\nEND:VEVENT\n" for i, e in enumerate(events))
+        cal = icalendar.Calendar.from_ical(f"BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\n{body}END:VCALENDAR\n")
+        with mock.patch.multiple(lf, **{"KEYWORD": "", **env}), \
+                mock.patch.object(lf, "fetch_calendar", return_value=cal), \
+                mock.patch.object(lf, "notify") as notify:
+            result = lf.check_tomorrow(dt.date(*today))["result"]
+        self.assertEqual(notify.called, result == "missing")
+        return result
+
+    def test_missing(self):
+        self.assertEqual(self.check((2026, 12, 15)), "missing")
+        self.assertEqual(self.check((2026, 12, 13)), "missing")  # Sunday, for Monday
+
+    def test_event(self):
+        ev = "DTSTART:20261216T054500Z\nDTEND:20261216T140000Z\nSUMMARY:Work"
+        self.assertEqual(self.check((2026, 12, 15), ev), "ok")
+        self.assertEqual(self.check((2026, 12, 14), ev), "missing")
+        self.assertEqual(self.check((2026, 12, 16), ev), "missing")
+        self.assertEqual(self.check((2026, 12, 15), ev, KEYWORD="heater"), "missing")
+        self.assertEqual(self.check((2026, 12, 15), ev + "\nSTATUS:CANCELLED"), "missing")
+
+    def test_local_midnight(self):
+        late = "DTSTART:20261216T223000Z\nDTEND:20261216T230000Z"  # 00:30 on the 17th in Helsinki
+        self.assertEqual(self.check((2026, 12, 15), late), "missing")
+        self.assertEqual(self.check((2026, 12, 16), late), "ok")
+
+    def test_all_day_means_day_off(self):
+        off = "DTSTART;VALUE=DATE:20261215\nDTEND;VALUE=DATE:20261217\nSUMMARY:Loma"  # 15th and 16th
+        self.assertEqual(self.check((2026, 12, 13), off), "missing")
+        self.assertEqual(self.check((2026, 12, 14), off, KEYWORD="heater"), "ok")
+        self.assertEqual(self.check((2026, 12, 15), off), "ok")
+        self.assertEqual(self.check((2026, 12, 16), off), "missing")
+
+    def test_days_off(self):
+        self.assertEqual(self.check((2026, 12, 18)), "day off")  # Saturday
+        self.assertEqual(self.check((2026, 12, 23)), "day off")  # Christmas Eve
+        self.assertEqual(self.check((2027, 1, 5)), "day off")    # Epiphany
+
+    def test_unreadable_calendar(self):
+        with mock.patch.object(lf, "fetch_calendar", side_effect=OSError("down")), \
+                mock.patch.object(lf, "notify") as notify:
+            self.assertEqual(lf.check_tomorrow(dt.date(2026, 12, 15))["result"], "unreadable")
+        notify.assert_called_once()
+
+
 class Handler(unittest.TestCase):
     def test_bad_token(self):
         self.assertEqual(lf.lambda_handler({"queryStringParameters": {"token": "nope"}}, None)["statusCode"], 403)
         self.assertEqual(lf.lambda_handler({}, None)["statusCode"], 403)
+
+    def test_url_cannot_trigger_check(self):
+        event = {"queryStringParameters": {"check": "tomorrow"}, "body": '{"check": "tomorrow"}'}
+        self.assertEqual(lf.lambda_handler(event, None)["statusCode"], 403)
 
     def test_ok(self):
         with mock.patch.object(lf, "fetch_calendar", return_value=icalendar.Calendar.from_ical(ICS)):

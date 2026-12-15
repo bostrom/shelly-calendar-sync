@@ -11,7 +11,8 @@
 #
 # Optional: FUNCTION_NAME (default ShellyCalendarSync), AWS_REGION (default eu-north-1),
 #           TOKEN (generated if the function has none), KEYWORD, TZ_NAME, LOOKAHEAD_HOURS, ALL_DAY_EVENTS,
-#           LATITUDE, LONGITUDE, LEAVE_BEFORE_MIN, HEAT_TABLE (see lambda_function.py)
+#           LATITUDE, LONGITUDE, LEAVE_BEFORE_MIN, HEAT_TABLE (see lambda_function.py),
+#           NTFY_TOPIC, CHECK_TIME (default 19:00), NTFY_URL, HOLIDAYS_COUNTRY (missing event reminder)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -39,7 +40,8 @@ env_json() {
 import json, os, secrets, sys
 current = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
 for k in ("ICS_URL", "TOKEN", "KEYWORD", "TZ_NAME", "LOOKAHEAD_HOURS", "ALL_DAY_EVENTS",
-          "LATITUDE", "LONGITUDE", "LEAVE_BEFORE_MIN", "HEAT_TABLE"):
+          "LATITUDE", "LONGITUDE", "LEAVE_BEFORE_MIN", "HEAT_TABLE",
+          "NTFY_TOPIC", "NTFY_URL", "HOLIDAYS_COUNTRY"):
     if os.environ.get(k):
         current[k] = os.environ[k]
 if not current.get("TOKEN"):
@@ -58,6 +60,30 @@ save_plug_url() {
   echo "URL for src/shelly/shelly-plug.js saved to plug-url.txt (keep it private)"
 }
 
+# Run the missing event check every evening, if NTFY_TOPIC is set.
+setup_check() {
+  [ -n "${NTFY_TOPIC:-}" ] || return 0
+  local name="${FUNCTION_NAME}-check" time="${CHECK_TIME:-19:00}" fn_arn account check_role action
+  fn_arn="$(aws lambda get-function-configuration --function-name "$FUNCTION_NAME" --query FunctionArn --output text)"
+  account="$(aws sts get-caller-identity --query Account --output text)"
+  if ! check_role="$(aws iam get-role --role-name "$name" --query Role.Arn --output text 2>/dev/null)"; then
+    check_role="$(aws iam create-role --role-name "$name" --query Role.Arn --output text \
+      --assume-role-policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"scheduler.amazonaws.com"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"'"$account"'"}}}]}')"
+    echo "created role $name, waiting for it to propagate..."
+    sleep 10
+  fi
+  aws iam put-role-policy --role-name "$name" --policy-name invoke \
+    --policy-document '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"'"$fn_arn"'"}]}'
+  action=create-schedule
+  if aws scheduler get-schedule --name "$name" >/dev/null 2>&1; then action=update-schedule; fi
+  aws scheduler "$action" --name "$name" \
+    --schedule-expression "cron($((10#${time#*:})) $((10#${time%:*})) * * ? *)" \
+    --schedule-expression-timezone "${TZ_NAME:-Europe/Helsinki}" \
+    --flexible-time-window Mode=OFF \
+    --target '{"Arn":"'"$fn_arn"'","RoleArn":"'"$check_role"'","Input":"{\"check\":\"tomorrow\"}"}' >/dev/null
+  echo "missing event check runs daily at $time"
+}
+
 build
 
 if aws lambda get-function --function-name "$FUNCTION_NAME" >/dev/null 2>&1; then
@@ -74,6 +100,7 @@ if aws lambda get-function --function-name "$FUNCTION_NAME" >/dev/null 2>&1; the
   aws lambda wait function-updated --function-name "$FUNCTION_NAME"
   echo "updated $FUNCTION_NAME"
   save_plug_url
+  setup_check
   exit 0
 fi
 
@@ -106,3 +133,4 @@ aws lambda add-permission --function-name "$FUNCTION_NAME" \
 
 echo "created $FUNCTION_NAME"
 save_plug_url
+setup_check

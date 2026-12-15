@@ -19,6 +19,11 @@ ready to leave, and the plug is switched on ahead of it, depending on the foreca
   HEAT_TABLE           "max temperature:minutes" pairs (default "2:30,-5:45,-10:60");
                        warmer than the highest temperature means no heating
 
+Missing event reminder, sent when the function is invoked with {"check": "tomorrow"} (see deploy.sh):
+  NTFY_TOPIC       ntfy topic to notify; anyone who knows the name can read it, so make it long and random
+  NTFY_URL         default https://ntfy.sh
+  HOLIDAYS_COUNTRY public holidays to skip (default FI)
+
 Runtime: Python 3.12/3.13. Dependencies (pure Python) go in the zip, see bin/deploy.sh.
 """
 
@@ -50,11 +55,23 @@ HEAT_TABLE = sorted(  # coldest first
 )
 FORECAST_MAX_AGE = 30 * 60  # seconds
 
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "")
+NTFY_URL = os.environ.get("NTFY_URL", "https://ntfy.sh")
+HOLIDAYS_COUNTRY = os.environ.get("HOLIDAYS_COUNTRY", "FI")
+
 _forecast = {}  # unix hour -> deg C, reused while the Lambda stays warm
 _forecast_time = 0
 
 
 def lambda_handler(event, context):
+    # Only a direct invocation can set this; callers of the function URL don't control top-level keys.
+    check = (event or {}).get("check")
+    if check == "tomorrow":
+        return check_tomorrow(dt.datetime.now(TZ).date())
+    if check == "test":
+        notify("Test", "Reminders about missing heater events will show up here.")
+        return {"result": "sent"}
+
     params = (event or {}).get("queryStringParameters") or {}
     if not TOKEN or not hmac.compare_digest(params.get("token", ""), TOKEN):
         return {"statusCode": 403, "body": "forbidden"}
@@ -78,6 +95,57 @@ def lambda_handler(event, context):
 def fetch_calendar():
     with urllib.request.urlopen(ICS_URL, timeout=20) as r:
         return icalendar.Calendar.from_ical(r.read())
+
+
+def check_tomorrow(today):
+    day = today + dt.timedelta(days=1)
+    if not is_workday(day):
+        result = "day off"
+    else:
+        try:
+            result = "ok" if is_planned(fetch_calendar(), day) else "missing"
+        except Exception as e:
+            print(f"calendar check failed: {e!r}")
+            result = "unreadable"
+    if result == "missing":
+        notify("No event for tomorrow", f"{day:%A} {day.day} {day:%B} has no event in the calendar, "
+               "so the heater won't start. Add an event, or an all-day event if it's a day off.")
+    elif result == "unreadable":
+        notify("Calendar problem", "The heater calendar can't be read, so new events may not reach the plug.")
+    print(f"check {day}: {result}")
+    return {"day": str(day), "result": result}
+
+
+def is_workday(day):
+    import holidays  # large, and only needed here
+
+    return day.weekday() < 5 and day not in holidays.country_holidays(HOLIDAYS_COUNTRY, years=day.year)
+
+
+def is_planned(cal, day):
+    """True if a timed event starts on the day, or any all-day event (a day off) covers it."""
+    start = dt.datetime.combine(day, dt.time(), TZ)
+    for ev in recurring_ical_events.of(cal).between(start, start + dt.timedelta(days=1)):
+        if is_cancelled(ev):
+            continue
+        first = ev.decoded("DTSTART")
+        if isinstance(first, dt.datetime):
+            if aware(first).astimezone(TZ).date() == day and has_keyword(ev):
+                return True
+        else:
+            last = ev.decoded("DTEND") if ev.get("DTEND") else first + dt.timedelta(days=1)
+            if first <= day < last:
+                return True
+    return False
+
+
+def notify(title, message):
+    """Errors are left to raise: Lambda then retries the scheduled check."""
+    body = json.dumps({"topic": NTFY_TOPIC, "title": title, "message": message, "tags": ["car"],
+                       "click": "https://calendar.google.com/"})
+    req = urllib.request.Request(NTFY_URL, data=body.encode(), headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        r.read()
 
 
 def get_forecast():
@@ -120,9 +188,7 @@ def get_intervals(cal, now):
     end = now + dt.timedelta(hours=LOOKAHEAD_HOURS)
     out = []
     for ev in recurring_ical_events.of(cal).between(now - dt.timedelta(days=1), end):
-        if str(ev.get("STATUS", "")).upper() == "CANCELLED":
-            continue
-        if KEYWORD and KEYWORD not in str(ev.get("SUMMARY", "")).lower():
+        if is_cancelled(ev) or not has_keyword(ev):
             continue
         start = ev.decoded("DTSTART")
         stop = ev.decoded("DTEND") if ev.get("DTEND") else None
@@ -140,6 +206,14 @@ def get_intervals(cal, now):
         if stop > now and stop > start:
             out.append((start, stop))
     return merge(out)
+
+
+def is_cancelled(ev):
+    return str(ev.get("STATUS", "")).upper() == "CANCELLED"
+
+
+def has_keyword(ev):
+    return KEYWORD in str(ev.get("SUMMARY", "")).lower()
 
 
 def aware(t):

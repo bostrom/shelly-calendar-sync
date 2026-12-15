@@ -105,6 +105,37 @@ departure is at 06:50, and heating starts 45 minutes before that.
 - Set the plug's own auto-off timer too, for example to 60 minutes. It stops the heater even if the script
   doesn't, such as when the car stays plugged in on a sick day.
 
+#### Missing event reminder
+
+Optional: get a push notification in the evening if the next day is a workday with no event. Install the
+[ntfy](https://ntfy.sh/) app on the phone, make up a long random topic name, subscribe to it in the app, add it
+to `.env` and run `bin/deploy.sh`:
+
+```sh
+NTFY_TOPIC=heater-some-long-random-string
+```
+
+| Variable           | Default           | Meaning                                                       |
+|--------------------|-------------------|---------------------------------------------------------------|
+| `NTFY_TOPIC`       | (none)            | Topic to notify. Anyone who knows it can read the messages    |
+| `CHECK_TIME`       | `19:00`           | When to check, in `TZ_NAME`                                   |
+| `HOLIDAYS_COUNTRY` | `FI`              | Country whose public holidays are skipped                     |
+| `NTFY_URL`         | `https://ntfy.sh` | Change it if you run your own ntfy server                     |
+
+- Monday to Friday count as workdays, except public holidays. Monday is checked on Sunday evening.
+- For other days off, add an all-day event, which can span several days. It doesn't need to contain `KEYWORD`.
+- You're also notified if the calendar can't be read.
+
+Send a test notification:
+
+```sh
+aws lambda invoke --function-name ShellyCalendarSync --cli-binary-format raw-in-base64-out \
+  --payload '{"check": "test"}' /dev/stdout
+```
+
+`deploy.sh` creates an EventBridge schedule named `ShellyCalendarSync-check`. To turn the reminder off, remove
+`NTFY_TOPIC` from `.env` and run `aws scheduler delete-schedule --name ShellyCalendarSync-check`.
+
 #### Check it
 
 ```sh
