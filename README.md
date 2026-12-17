@@ -29,6 +29,7 @@ How it works:
 ```
 bin/deploy.sh                  build the zip and create/update the Lambda
 bin/deploy-plug.py             upload the script to the plug
+bin/show-schedule.py           print the current schedule in plain text
 src/lambda/lambda_function.py  the Lambda
 src/lambda/requirements.txt    its dependencies (bundled into the zip)
 src/shelly/shelly-plug.js      the script that runs on the plug
@@ -154,8 +155,11 @@ sent from there tend to be stored without popping up on the phone.
 #### Check it
 
 ```sh
-curl "$(cat plug-url.txt)"
+bin/show-schedule.py
 ```
+
+This prints what the Lambda tells the plug right now, with readable times. For the raw response, use
+`curl "$(cat plug-url.txt)"`.
 
 To see why the plug was or wasn't told to switch on, look at the Lambda's log:
 
