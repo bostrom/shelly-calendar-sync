@@ -3,6 +3,7 @@ AWS Lambda: Google Calendar (secret iCal URL) -> compact on/off intervals for a 
 
 Returns JSON like {"i": [[start_unix, end_unix], ...]} for the next LOOKAHEAD_HOURS,
 with overlapping events merged. Times are unix seconds, so time zones don't matter on the plug.
+With &details=1 in the URL, "events" is added with what was decided for each event, for bin/show-schedule.py.
 
 Environment variables:
   ICS_URL          Google Calendar > Settings > (calendar) > "Secret address in iCal format"
@@ -134,6 +135,8 @@ def lambda_handler(event, context):
 
     intervals = get_intervals(cal, now)[:MAX_INTERVALS]
     body = {"i": [[int(s.timestamp()), int(e.timestamp())] for s, e in intervals]}
+    if params.get("details") == "1":
+        body["events"] = get_details(cal, now)
     return {
         "statusCode": 200,
         "headers": {"Content-Type": "application/json", "Cache-Control": "no-store"},
@@ -306,9 +309,26 @@ def get_plan(cal, begin, end):
     return plan
 
 
+def upcoming_plan(cal, now):
+    plan = get_plan(cal, now - dt.timedelta(days=1), now + dt.timedelta(hours=LOOKAHEAD_HOURS))
+    return [p for p in plan if p[3] > now]
+
+
+def get_details(cal, now):
+    """Every upcoming event, also skipped ones, which have no "on" and "off". "temp" is only there in heater mode."""
+    details = []
+    for _, event_start, start, stop, temp in sorted(upcoming_plan(cal, now), key=lambda p: p[1]):
+        event = {"event": int(event_start.timestamp())}
+        if stop > start:
+            event.update(on=int(start.timestamp()), off=int(stop.timestamp()))
+        if is_heater_mode():
+            event["temp"] = temp
+        details.append(event)
+    return details
+
+
 def get_intervals(cal, now):
-    plan = [p for p in get_plan(cal, now - dt.timedelta(days=1), now + dt.timedelta(hours=LOOKAHEAD_HOURS))
-            if p[3] > now]
+    plan = upcoming_plan(cal, now)
     log_plan({(uid, event_start): rest for uid, event_start, *rest in plan}, now)
     return merge([(start, stop) for _, _, start, stop, _ in plan if stop > start])
 

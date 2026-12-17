@@ -318,6 +318,26 @@ class Handler(unittest.TestCase):
         self.assertEqual(res["statusCode"], 200)
         self.assertIn("i", json.loads(res["body"]))
 
+    def test_details(self):
+        ics = ICS.replace(b"20261215T", b"20261216T")  # only the shape matters here
+        cal = icalendar.Calendar.from_ical(ics)
+        hour = ts(2026, 12, 16, 14)
+        with mock.patch.multiple(lf, LATITUDE="60", LONGITUDE="25", KEYWORD="", LEAVE_BEFORE=dt.timedelta(0)), \
+                mock.patch.object(lf, "get_forecast", return_value={ts(2026, 12, 16, 9): 0.3, ts(2026, 12, 16, 20): 5.0}):
+            got = {e["event"]: e for e in lf.get_details(cal, NOW)}
+        nine, eight_pm = ts(2026, 12, 16, 9), ts(2026, 12, 16, 20)
+        self.assertEqual(got[nine], {"event": nine, "on": nine - 1800, "off": nine, "temp": 0.3})
+        self.assertEqual(got[eight_pm], {"event": eight_pm, "temp": 5.0})
+        self.assertNotIn(hour, got)  # cancelled
+        with mock.patch.multiple(lf, LATITUDE="", LONGITUDE=""):
+            self.assertNotIn("temp", lf.get_details(cal, NOW)[0])
+
+    def test_details_only_on_request(self):
+        for params, expected in (({}, False), ({"details": "1"}, True)):
+            with mock.patch.object(lf, "fetch_calendar", return_value=icalendar.Calendar.from_ical(ICS)):
+                res = lf.lambda_handler({"queryStringParameters": {"token": "secret", **params}}, None)
+            self.assertEqual("events" in json.loads(res["body"]), expected)
+
     def test_fetch_failure(self):
         with mock.patch.object(lf, "fetch_calendar", side_effect=OSError("down")):
             res = lf.lambda_handler({"queryStringParameters": {"token": "secret"}}, None)

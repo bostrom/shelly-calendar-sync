@@ -158,10 +158,15 @@ sent from there tend to be stored without popping up on the phone.
 bin/show-schedule.py
 ```
 
-This prints what the Lambda tells the plug right now, with readable times. For the raw response, use
+```
+Thu 2026-12-17 09:00  skipped, forecast +3.3 °C
+Fri 2026-12-18 07:45  on 07:10 to 07:45 (35 min), forecast +0.3 °C
+```
+
+This is the current plan for each event within `LOOKAHEAD_HOURS`. For the raw response that the plug gets, use
 `curl "$(cat plug-url.txt)"`.
 
-To see why the plug was or wasn't told to switch on, look at the Lambda's log:
+To see why the plug was or wasn't told to switch on earlier, look at the Lambda's log:
 
 ```sh
 aws logs tail /aws/lambda/ShellyCalendarSync --region eu-north-1 --since 2d --format short --filter-pattern '"event 2"'
