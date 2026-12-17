@@ -262,6 +262,51 @@ class Reminder(unittest.TestCase):
             self.assertEqual(lf.with_reminder({"i": [[1, 2]]}, None, NOW), {"i": [[1, 2]]})
 
 
+class Schedule(unittest.TestCase):
+    WORK = "DTSTART:20261216T054500Z\nDTEND:20261216T140000Z\nSUMMARY:Secret"
+    LATE = "DTSTART:20261216T150000Z\nDTEND:20261216T160000Z"
+    OFF = "DTSTART;VALUE=DATE:20261216\nDTEND;VALUE=DATE:20261217"
+
+    def send(self, *events, today=(2026, 12, 15), hour=20, temp=0.3, **env):
+        """(id, message) sent on the evening of today, or None."""
+        body = "".join(f"BEGIN:VEVENT\nUID:{i}\n{e}\nEND:VEVENT\n" for i, e in enumerate(events))
+        cal = icalendar.Calendar.from_ical(f"BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\n{body}END:VCALENDAR\n")
+        # 07:40 and 16:55 in Helsinki, to the nearest hour
+        forecast = {} if temp is None else {ts(2026, 12, 16, 6): temp, ts(2026, 12, 16, 15): 3.3}
+        settings = {"KEYWORD": "", "NTFY_TOPIC": "topic", "NTFY_SCHEDULE": True, "NTFY_LANGUAGE": "en",
+                    "LATITUDE": "60", "LONGITUDE": "25", "LEAVE_BEFORE": dt.timedelta(minutes=5), **env}
+        with mock.patch.multiple(lf, **settings), mock.patch.object(lf, "get_forecast", return_value=forecast):
+            got = lf.get_reminder(cal, dt.datetime(*today, hour, tzinfo=lf.TZ))
+        return got and (got["id"], json.loads(got["body"])["message"])
+
+    def test_schedule(self):
+        self.assertEqual(self.send(self.LATE, self.WORK), (
+            "schedule-2026-12-16",
+            "Wednesday 16 December:\n07:45: heating 07:10–07:45, +0.3 °C\n17:00: no heating, +3.3 °C"))
+
+    def test_languages(self):
+        self.assertEqual(self.send(self.WORK, NTFY_LANGUAGE="sv")[1],
+                         "Onsdag 16 december:\n07:45: värmer 07:10–07:45, +0,3 °C")
+        self.assertEqual(self.send(self.WORK, NTFY_LANGUAGE="fi", temp=None)[1],
+                         "Keskiviikolle 16. joulukuuta:\n07:45: lämmitys 06:40–07:45, ei ennustetta")
+        self.assertEqual(lf.SCHEDULE_WORDS.keys(), lf.MESSAGES.keys())
+
+    def test_plain_calendar(self):
+        self.assertEqual(self.send(self.WORK, LATITUDE="", LONGITUDE="")[1],
+                         "Wednesday 16 December:\non 07:45–16:00")
+
+    def test_when(self):
+        self.assertIsNone(self.send(self.WORK, NTFY_SCHEDULE=False))
+        self.assertIsNone(self.send(self.WORK, hour=18))
+        self.assertEqual(self.send()[0], "missing-2026-12-16")
+        self.assertEqual(self.send(self.WORK, KEYWORD="heater")[0], "missing-2026-12-16")
+        self.assertIsNone(self.send(self.OFF))
+        self.assertEqual(self.send(self.OFF, self.WORK)[0], "schedule-2026-12-16")
+        self.assertIsNone(self.send(today=(2026, 12, 18)))  # nothing on Saturday
+        saturday = self.WORK.replace("20261216", "20261219")
+        self.assertEqual(self.send(saturday, today=(2026, 12, 18))[0], "schedule-2026-12-19")
+
+
 class Handler(unittest.TestCase):
     def test_bad_token(self):
         self.assertEqual(lf.lambda_handler({"queryStringParameters": {"token": "nope"}}, None)["statusCode"], 403)

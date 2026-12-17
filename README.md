@@ -120,6 +120,7 @@ NTFY_TOPIC=heater-some-long-random-string
 |--------------------|-------------------|---------------------------------------------------------------|
 | `NTFY_TOPIC`       | (none)            | Topic to notify. Anyone who knows it can read the messages    |
 | `CHECK_TIME`       | `19:00`           | When to start reminding, in `TZ_NAME`                         |
+| `NTFY_SCHEDULE`    | `off`             | `on` to also get the next day's schedule, see below           |
 | `NTFY_LANGUAGE`    | `en`              | Language of the messages: `en`, `fi` or `sv`                  |
 | `HOLIDAYS_COUNTRY` | `FI`              | Country whose public holidays are skipped                     |
 | `NTFY_URL`         | `https://ntfy.sh` | Change it if you run your own ntfy server                     |
@@ -128,6 +129,17 @@ NTFY_TOPIC=heater-some-long-random-string
 - For other days off, add an all-day event, which can span several days. It doesn't need to contain `KEYWORD`.
 - Several phones can subscribe to the same topic, and all of them get the messages.
 - You're also notified if the calendar can't be read for several minutes in the evening.
+
+With `NTFY_SCHEDULE=on` you also get the next day's schedule at `CHECK_TIME`, to catch events with the wrong time:
+
+```
+Friday 18 December:
+07:45: heating 07:10–07:45, +0.3 °C
+```
+
+- It's sent whenever the next day has events, weekends included. Days off without events stay quiet.
+- It shows the plan as it is when it's sent. The heating can still change with the forecast, and later changes to
+  the calendar aren't sent again. If you add an event after a missing event reminder, though, you get the schedule.
 
 Once `src/shelly/shelly-plug.js` is running on the plug, send a test message, which arrives within 5 minutes:
 

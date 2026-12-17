@@ -12,7 +12,8 @@
 # Optional: FUNCTION_NAME (default ShellyCalendarSync), AWS_REGION (default eu-north-1),
 #           TOKEN (generated if the function has none), KEYWORD, TZ_NAME, LOOKAHEAD_HOURS, ALL_DAY_EVENTS,
 #           LATITUDE, LONGITUDE, LEAVE_BEFORE_MIN, HEAT_TABLE (see lambda_function.py),
-#           NTFY_TOPIC, CHECK_TIME (default 19:00), NTFY_URL, NTFY_LANGUAGE, HOLIDAYS_COUNTRY (missing event reminder)
+#           NTFY_TOPIC, CHECK_TIME (default 19:00), NTFY_SCHEDULE, NTFY_URL, NTFY_LANGUAGE,
+#           HOLIDAYS_COUNTRY (evening reminders)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -41,7 +42,8 @@ import json, os, secrets, sys
 current = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
 for k in ("ICS_URL", "TOKEN", "KEYWORD", "TZ_NAME", "LOOKAHEAD_HOURS", "ALL_DAY_EVENTS",
           "LATITUDE", "LONGITUDE", "LEAVE_BEFORE_MIN", "HEAT_TABLE",
-          "NTFY_TOPIC", "CHECK_TIME", "NTFY_TEST", "NTFY_URL", "NTFY_LANGUAGE", "HOLIDAYS_COUNTRY"):
+          "NTFY_TOPIC", "CHECK_TIME", "NTFY_SCHEDULE", "NTFY_TEST", "NTFY_URL", "NTFY_LANGUAGE",
+          "HOLIDAYS_COUNTRY"):
     if os.environ.get(k):
         current[k] = os.environ[k]
 if not current.get("TOKEN"):

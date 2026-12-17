@@ -23,6 +23,7 @@ Missing event reminder, on when NTFY_TOPIC is set. It is added to the response a
 "n": {"id": ..., "url": ..., "body": ...}, and the plug posts body to url once per id. The plug sends it because
 ntfy limits push notifications per IP address, and Lambda shares its addresses with other AWS users.
   CHECK_TIME       remind from this time in the evening (default 19:00)
+  NTFY_SCHEDULE    "on" to also send tomorrow's schedule when there are events (default off)
   NTFY_TEST        unix time; sends a test message if it's less than 30 minutes ago
   NTFY_TOPIC       ntfy topic to notify; anyone who knows the name can read it, so make it long and random
   NTFY_URL         default https://ntfy.sh
@@ -65,6 +66,7 @@ NTFY_URL = os.environ.get("NTFY_URL", "https://ntfy.sh")
 CHECK_TIME = dt.time(*map(int, os.environ.get("CHECK_TIME", "19:00").split(":")))
 NTFY_TEST = int(os.environ.get("NTFY_TEST") or 0)
 NTFY_LANGUAGE = os.environ.get("NTFY_LANGUAGE", "en")
+NTFY_SCHEDULE = os.environ.get("NTFY_SCHEDULE", "off").lower() == "on"
 HOLIDAYS_COUNTRY = os.environ.get("HOLIDAYS_COUNTRY", "FI")
 
 MESSAGES = {  # title, text
@@ -72,6 +74,7 @@ MESSAGES = {  # title, text
         "missing": ("No event for tomorrow", "{day} has no event in the calendar, so the heater won't start. "
                     "Add an event, or an all-day event if it's a day off."),
         "unreadable": ("Calendar problem", "The heater calendar can't be read, so new events may not reach the plug."),
+        "schedule": ("Tomorrow's heating", "{day}:\n{lines}"),
         "test": ("Test", "Reminders about missing heater events will show up here."),
     },
     "fi": {
@@ -79,6 +82,7 @@ MESSAGES = {  # title, text
                     "ei käynnisty. Lisää tapahtuma, tai koko päivän tapahtuma, jos kyseessä on vapaapäivä."),
         "unreadable": ("Ongelma kalenterissa", "Lämmittimen kalenteria ei voi lukea, "
                        "joten uudet tapahtumat eivät ehkä välity lämmittimelle."),
+        "schedule": ("Huomisen lämmitys", "{day}:\n{lines}"),
         "test": ("Testi", "Saat tänne muistutuksen, kun lämmittimen kalenterista puuttuu tapahtuma."),
     },
     "sv": {
@@ -86,8 +90,15 @@ MESSAGES = {  # title, text
                     "Lägg till en händelse, eller en heldagshändelse om det är en ledig dag."),
         "unreadable": ("Problem med kalendern", "Det går inte att läsa motorvärmarens kalender, "
                        "så nya händelser kanske inte når värmaren."),
+        "schedule": ("Morgondagens uppvärmning", "{day}:\n{lines}"),
         "test": ("Test", "Här får du påminnelser när motorvärmaren saknar händelser i kalendern."),
     },
+}
+# Words for the lines of the "schedule" text: heating, no heating, no forecast, on (plain calendar)
+SCHEDULE_WORDS = {
+    "en": ("heating", "no heating", "no forecast", "on"),
+    "fi": ("lämmitys", "ei lämmitystä", "ei ennustetta", "päällä"),
+    "sv": ("värmer", "ingen uppvärmning", "ingen prognos", "på"),
 }
 # Date format, weekdays from Monday and months, inflected to fit the "missing" text. English uses strftime.
 DATES = {
@@ -158,9 +169,35 @@ def get_reminder(cal, now):
     tomorrow = now.date() + dt.timedelta(days=1)
     if cal is None:  # the plug retries every minute, so this is a few minutes of failures
         return make_reminder("unreadable", f"unreadable-{now.date()}") if _calendar_failures >= 5 else None
+    if NTFY_SCHEDULE:
+        lines = schedule_lines(cal, tomorrow)
+        if lines:
+            return make_reminder("schedule", f"schedule-{tomorrow}", tomorrow, "\n".join(lines))
     if is_planned(cal, tomorrow) or not is_workday(tomorrow):
         return None
     return make_reminder("missing", f"missing-{tomorrow}", tomorrow)
+
+
+def schedule_lines(cal, day):
+    """A line for each event that starts on the day, such as "07:45: heating 07:10-07:45, +0.3 °C"."""
+    heating, no_heating, no_forecast, on = SCHEDULE_WORDS.get(NTFY_LANGUAGE, SCHEDULE_WORDS["en"])
+    begin = dt.datetime.combine(day, dt.time(), TZ)
+    lines = []
+    for _, event_start, start, stop, temp in sorted(
+            get_plan(cal, begin, begin + dt.timedelta(days=1)), key=lambda p: p[1]):
+        event_start = event_start.astimezone(TZ)
+        if event_start.date() != day:
+            continue
+        times = f"{start.astimezone(TZ):%H:%M}–{stop.astimezone(TZ):%H:%M}"
+        if not is_heater_mode():
+            lines.append(f"{on} {times}")
+            continue
+        forecast = no_forecast if temp is None else f"{temp:+.1f} °C"
+        if NTFY_LANGUAGE in DATES:  # both use a decimal comma
+            forecast = forecast.replace(".", ",")
+        what = f"{heating} {times}" if stop > start else no_heating
+        lines.append(f"{event_start:%H:%M}: {what}, {forecast}")
+    return lines
 
 
 def is_workday(day):
@@ -193,9 +230,9 @@ def format_day(day):
     return pattern.format(weekday=weekdays[day.weekday()], day=day.day, month=months[day.month - 1])
 
 
-def make_reminder(kind, reminder_id, day=None):
+def make_reminder(kind, reminder_id, day=None, lines=""):
     title, message = MESSAGES.get(NTFY_LANGUAGE, MESSAGES["en"])[kind]
-    message = message.format(day=format_day(day) if day else "")
+    message = message.format(day=format_day(day) if day else "", lines=lines)
     return {"id": reminder_id, "url": NTFY_URL, "body": dump(
         {"topic": NTFY_TOPIC, "title": title, "message": message, "tags": ["car"],
          "click": "https://calendar.google.com/"})}
@@ -238,12 +275,16 @@ def heating_interval(event_start, temp):
     return (event_start - LEAVE_BEFORE - heat, event_start) if heat else (event_start, event_start)
 
 
-def get_intervals(cal, now):
-    heater_mode = bool(LATITUDE and LONGITUDE)
-    end = now + dt.timedelta(hours=LOOKAHEAD_HOURS)
-    out = []
-    plan = {}
-    for ev in recurring_ical_events.of(cal).between(now - dt.timedelta(days=1), end):
+def is_heater_mode():
+    return bool(LATITUDE and LONGITUDE)
+
+
+def get_plan(cal, begin, end):
+    """(uid, event start, start, stop, forecast) for each event in the period. start == stop means skipped."""
+    heater_mode = is_heater_mode()
+    forecast = get_forecast() if heater_mode else {}
+    plan = []
+    for ev in recurring_ical_events.of(cal).between(begin, end):
         if is_cancelled(ev) or not has_keyword(ev):
             continue
         start = ev.decoded("DTSTART")
@@ -259,17 +300,20 @@ def get_intervals(cal, now):
             stop = dt.datetime.combine(stop, dt.time(), TZ)
         event_start, temp = start, None
         if heater_mode:
-            temp = departure_temp(event_start, get_forecast())
+            temp = departure_temp(event_start, forecast)
             start, stop = heating_interval(event_start, temp)
-        if stop > now:
-            plan[str(ev.get("UID")), event_start] = (start, stop, temp)
-            if stop > start:
-                out.append((start, stop))
-    log_plan(plan, now, heater_mode)
-    return merge(out)
+        plan.append((str(ev.get("UID")), event_start, start, stop, temp))
+    return plan
 
 
-def log_plan(plan, now, heater_mode):
+def get_intervals(cal, now):
+    plan = [p for p in get_plan(cal, now - dt.timedelta(days=1), now + dt.timedelta(hours=LOOKAHEAD_HOURS))
+            if p[3] > now]
+    log_plan({(uid, event_start): rest for uid, event_start, *rest in plan}, now)
+    return merge([(start, stop) for _, _, start, stop, _ in plan if stop > start])
+
+
+def log_plan(plan, now):
     """Log what was decided for each event, when it's new or has changed. Titles are left out on purpose."""
     global _logged
     logged = {}
@@ -284,7 +328,7 @@ def log_plan(plan, now, heater_mode):
         logged[key] = (stop, decision)
         if _logged.get(key, (None, None))[1] != decision:
             forecast = "no forecast" if temp is None else f"forecast {temp:+.1f} °C"
-            why = f", leave {clock(event_start - LEAVE_BEFORE)}, {forecast}" if heater_mode else ""
+            why = f", leave {clock(event_start - LEAVE_BEFORE)}, {forecast}" if is_heater_mode() else ""
             print(f"event {event_start:%Y-%m-%d %H:%M}{why} -> {decision}")
     for key, (stop, _) in _logged.items():
         if key not in logged and stop > now:  # not just over: deleted, moved or cancelled
