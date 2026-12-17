@@ -145,6 +145,20 @@ sent from there tend to be stored without popping up on the phone.
 curl "$(cat plug-url.txt)"
 ```
 
+To see why the plug was or wasn't told to switch on, look at the Lambda's log:
+
+```sh
+aws logs tail /aws/lambda/ShellyCalendarSync --region eu-north-1 --since 2d --format short --filter-pattern '"event 2"'
+```
+
+```
+event 2026-12-17 09:00, leave 08:55, forecast +3.3 °C -> skipped
+event 2026-12-18 07:45, leave 07:40, forecast +1.2 °C -> on 07:10 to 07:45
+```
+
+There's a line when an event is first seen, when its decision changes and when it's removed, and again whenever
+AWS restarts the Lambda. It shows what the plug was told, not whether it was online to switch.
+
 ### 3. Plug
 
 On the same network as the plug, with the plug's address from the Shelly app:

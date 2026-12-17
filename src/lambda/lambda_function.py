@@ -103,6 +103,7 @@ DATES = {
 _forecast = {}  # unix hour -> deg C, reused while the Lambda stays warm
 _forecast_time = 0
 _calendar_failures = 0  # in a row, while the Lambda stays warm
+_logged = {}  # (uid, event start) -> (stop, decision) last logged, while the Lambda stays warm
 
 
 def lambda_handler(event, context):
@@ -227,18 +228,21 @@ def heating_time(temp):
     return dt.timedelta(0)
 
 
-def heating_interval(event_start, forecast):
+def departure_temp(event_start, forecast):
+    return forecast.get(round((event_start - LEAVE_BEFORE).timestamp() / 3600) * 3600)
+
+
+def heating_interval(event_start, temp):
     """Heat up until departure, and stay on until the event starts in case of a late departure."""
-    leave = event_start - LEAVE_BEFORE
-    hour = round(leave.timestamp() / 3600) * 3600
-    heat = heating_time(forecast.get(hour))
-    return (leave - heat, event_start) if heat else (event_start, event_start)
+    heat = heating_time(temp)
+    return (event_start - LEAVE_BEFORE - heat, event_start) if heat else (event_start, event_start)
 
 
 def get_intervals(cal, now):
     heater_mode = bool(LATITUDE and LONGITUDE)
     end = now + dt.timedelta(hours=LOOKAHEAD_HOURS)
     out = []
+    plan = {}
     for ev in recurring_ical_events.of(cal).between(now - dt.timedelta(days=1), end):
         if is_cancelled(ev) or not has_keyword(ev):
             continue
@@ -253,11 +257,39 @@ def get_intervals(cal, now):
             stop = stop or start + ev.decoded("DURATION", dt.timedelta(days=1))
             start = dt.datetime.combine(start, dt.time(), TZ)
             stop = dt.datetime.combine(stop, dt.time(), TZ)
+        event_start, temp = start, None
         if heater_mode:
-            start, stop = heating_interval(start, get_forecast())
-        if stop > now and stop > start:
-            out.append((start, stop))
+            temp = departure_temp(event_start, get_forecast())
+            start, stop = heating_interval(event_start, temp)
+        if stop > now:
+            plan[str(ev.get("UID")), event_start] = (start, stop, temp)
+            if stop > start:
+                out.append((start, stop))
+    log_plan(plan, now, heater_mode)
     return merge(out)
+
+
+def log_plan(plan, now, heater_mode):
+    """Log what was decided for each event, when it's new or has changed. Titles are left out on purpose."""
+    global _logged
+    logged = {}
+    for key, (start, stop, temp) in plan.items():
+        event_start = key[1].astimezone(TZ)
+
+        def clock(t):
+            t = t.astimezone(TZ)
+            return f"{t:%H:%M}" if t.date() == event_start.date() else f"{t:%Y-%m-%d %H:%M}"
+
+        decision = f"on {clock(start)} to {clock(stop)}" if stop > start else "skipped"
+        logged[key] = (stop, decision)
+        if _logged.get(key, (None, None))[1] != decision:
+            forecast = "no forecast" if temp is None else f"forecast {temp:+.1f} °C"
+            why = f", leave {clock(event_start - LEAVE_BEFORE)}, {forecast}" if heater_mode else ""
+            print(f"event {event_start:%Y-%m-%d %H:%M}{why} -> {decision}")
+    for key, (stop, _) in _logged.items():
+        if key not in logged and stop > now:  # not just over: deleted, moved or cancelled
+            print(f"event {key[1].astimezone(TZ):%Y-%m-%d %H:%M} -> removed")
+    _logged = logged
 
 
 def is_cancelled(ev):

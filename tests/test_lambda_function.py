@@ -2,6 +2,7 @@
 (needs icalendar and recurring-ical-events installed)"""
 
 import datetime as dt
+import io
 import json
 import os
 import sys
@@ -136,6 +137,49 @@ class HeaterMode(unittest.TestCase):
         with mock.patch.multiple(lf, _forecast={}, _forecast_time=0), \
                 mock.patch.object(lf.urllib.request, "urlopen", side_effect=OSError("down")):
             self.assertEqual(lf.get_forecast(), {})
+
+
+class PlanLog(unittest.TestCase):
+    EVENT = "BEGIN:VEVENT\nUID:a\nDTSTART:20261216T054500Z\nDTEND:20261216T140000Z\nSUMMARY:Secret\nEND:VEVENT\n"
+
+    def setUp(self):
+        patcher = mock.patch.multiple(lf, _logged={}, KEYWORD="", LATITUDE="60", LONGITUDE="25",
+                                      LEAVE_BEFORE=dt.timedelta(minutes=5))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def log(self, temp, events=EVENT, now=NOW):
+        cal = icalendar.Calendar.from_ical(f"BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:x\n{events}END:VCALENDAR\n")
+        forecast = {} if temp is None else {ts(2026, 12, 16, 6): temp}
+        with mock.patch.object(lf, "get_forecast", return_value=forecast), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            lf.get_intervals(cal, now)
+        return out.getvalue().splitlines()
+
+    def test_logs_changed_decisions(self):
+        event = "event 2026-12-16 07:45, leave 07:40, "
+        self.assertEqual(self.log(3.3), [event + "forecast +3.3 °C -> skipped"])
+        self.assertEqual(self.log(2.5), [])  # still skipped
+        self.assertEqual(self.log(1.2), [event + "forecast +1.2 °C -> on 07:10 to 07:45"])
+        self.assertEqual(self.log(None), [event + "no forecast -> on 06:40 to 07:45"])
+
+    def test_removed(self):
+        self.log(3.3)
+        self.assertEqual(self.log(3.3, events=""), ["event 2026-12-16 07:45 -> removed"])
+        self.assertEqual(self.log(3.3, events=""), [])
+
+    def test_over_is_not_removed(self):
+        self.log(1.2)
+        self.assertEqual(self.log(1.2, now=dt.datetime(2026, 12, 16, 5, 45, tzinfo=UTC)), [])
+
+    def test_plain_calendar(self):
+        with mock.patch.multiple(lf, LATITUDE="", LONGITUDE=""):
+            self.assertEqual(self.log(None), ["event 2026-12-16 07:45 -> on 07:45 to 16:00"])
+
+    def test_other_day(self):
+        early = self.EVENT.replace("20261216T054500Z", "20261215T223000Z")  # 00:30 in Helsinki
+        self.assertEqual(self.log(None, early), ["event 2026-12-16 00:30, leave 00:25, no forecast "
+                                                 "-> on 2026-12-15 23:25 to 00:30"])
 
 
 class Reminder(unittest.TestCase):
